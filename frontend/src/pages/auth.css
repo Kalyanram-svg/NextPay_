@@ -1,0 +1,103 @@
+/* NextPay sign-in / register: "Modern FinTech Blue".
+   Every selector is scoped under .np-auth and every colour is fixed, so these pages look the same in
+   light and dark mode and nothing here can leak into the rest of the application. */
+
+.np-auth {
+  min-height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 48px 16px;
+  background: linear-gradient(180deg, #EFF6FF 0%, #F5F9FF 55%, #FFFFFF 100%);
+  color: #0F172A;
+  color-scheme: light;
+}
+.np-auth-wrap { width: 100%; max-width: 410px; }
+
+.np-auth-brand { display: flex; align-items: center; justify-content: center; gap: 10px; margin-bottom: 22px; }
+.np-auth-brand-name { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; color: #1E3A8A; }
+.np-auth-tagline { margin: -14px 0 20px; text-align: center; font-size: 13px; color: #475569; }
+
+.np-auth-card {
+  background: #FFFFFF;
+  border: 1px solid #BFDBFE;
+  border-radius: 16px;
+  padding: 28px;
+  box-shadow: 0 12px 32px rgba(37, 99, 235, 0.10), 0 2px 6px rgba(30, 58, 138, 0.05);
+}
+.np-auth-title { margin: 0; font-size: 19px; font-weight: 650; color: #1E3A8A; }
+.np-auth-subtitle { margin: 4px 0 20px; font-size: 14px; color: #64748B; }
+.np-auth-form { display: flex; flex-direction: column; gap: 16px; }
+
+.np-auth-label { display: block; margin-bottom: 6px; font-size: 13px; font-weight: 500; color: #1E293B; }
+.np-auth-input-wrap { position: relative; }
+.np-auth-input {
+  box-sizing: border-box;
+  width: 100%;
+  height: 44px;
+  padding: 0 14px;
+  font: inherit;
+  font-size: 14px;
+  color: #0F172A;
+  background: #FFFFFF;
+  border: 1px solid #CBD5E1;
+  border-radius: 12px;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.np-auth-input::placeholder { color: #94A3B8; }
+.np-auth-input:hover { border-color: #93C5FD; }
+.np-auth-input:focus { outline: none; border-color: #2563EB; box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.18); }
+.np-auth-input.np-auth-input-invalid { border-color: #DC2626; }
+.np-auth-input.np-auth-input-invalid:focus { box-shadow: 0 0 0 3px rgba(220, 38, 38, 0.15); }
+.np-auth-input-has-toggle { padding-right: 46px; }
+
+.np-auth-toggle {
+  position: absolute;
+  top: 0; right: 0; bottom: 0;
+  width: 44px;
+  display: flex; align-items: center; justify-content: center;
+  border: 0; background: transparent; cursor: pointer;
+  color: #64748B;
+  border-radius: 0 12px 12px 0;
+}
+.np-auth-toggle:hover, .np-auth-toggle:focus-visible { color: #2563EB; }
+.np-auth-toggle:focus-visible { outline: 2px solid #2563EB; outline-offset: -2px; }
+
+.np-auth-hint { margin-top: 6px; font-size: 12px; color: #64748B; }
+.np-auth-error { margin-top: 6px; font-size: 12px; color: #B91C1C; }
+
+.np-auth-alert {
+  display: flex; gap: 8px; align-items: flex-start;
+  padding: 11px 13px; border-radius: 12px; font-size: 13px; line-height: 1.4;
+  border: 1px solid #FECACA; background: #FEF2F2; color: #991B1B;
+}
+.np-auth-alert-info { border-color: #BFDBFE; background: #EFF6FF; color: #1E3A8A; }
+
+.np-auth-button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 8px;
+  width: 100%; height: 46px; margin-top: 4px;
+  font: inherit; font-size: 15px; font-weight: 600; color: #FFFFFF;
+  background: #2563EB;
+  border: 0; border-radius: 12px; cursor: pointer;
+  box-shadow: 0 4px 12px rgba(37, 99, 235, 0.25);
+  transition: background-color 150ms ease, box-shadow 150ms ease, transform 80ms ease;
+}
+.np-auth-button:hover { background: #1D4ED8; box-shadow: 0 6px 16px rgba(29, 78, 216, 0.28); }
+.np-auth-button:active { background: #1E3A8A; transform: translateY(1px); box-shadow: 0 2px 6px rgba(30, 58, 138, 0.25); }
+.np-auth-button:focus-visible { outline: 3px solid #93C5FD; outline-offset: 2px; }
+.np-auth-button:disabled { cursor: not-allowed; background: #93B4F5; box-shadow: none; transform: none; }
+.np-auth-spinner { width: 16px; height: 16px; animation: np-auth-spin 0.8s linear infinite; }
+@keyframes np-auth-spin { to { transform: rotate(360deg); } }
+
+.np-auth-footer { margin-top: 18px; text-align: center; font-size: 14px; color: #475569; }
+.np-auth-footer a { font-weight: 600; color: #2563EB; text-decoration: none; }
+.np-auth-footer a:hover { color: #1E3A8A; text-decoration: underline; }
+
+@media (max-width: 480px) {
+  .np-auth { padding: 28px 14px; align-items: flex-start; }
+  .np-auth-card { padding: 22px 18px; border-radius: 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .np-auth-button, .np-auth-input { transition: none; }
+  .np-auth-spinner { animation-duration: 2s; }
+}

@@ -1,0 +1,32 @@
+# Optional. The app also runs directly on Windows without Docker (see README).
+services:
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: creditshield
+      POSTGRES_PASSWORD: creditshield
+      POSTGRES_DB: creditshield
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U creditshield"]
+      interval: 5s
+      retries: 10
+  backend:
+    build: ./backend
+    environment:
+      DATABASE_URL: postgresql+psycopg://creditshield:creditshield@db:5432/creditshield
+      JWT_SECRET_KEY: ${JWT_SECRET_KEY:-change-me-to-a-long-random-string}
+      # Trusted checksum of the original model artifact; the API refuses to load a mismatched file.
+      EXPECTED_MODEL_SHA256: ${EXPECTED_MODEL_SHA256:-ef00ea536cab988eaaddd66de61179ed5b93941a20d71c21df8b89a40de4ee0b}
+      FRONTEND_URL: http://localhost:5173
+    ports: ["8000:8000"]
+    depends_on:
+      db: { condition: service_healthy }
+  frontend:
+    build:
+      context: ./frontend
+      args: { VITE_API_URL: http://localhost:8000 }
+    ports: ["5173:80"]
+    depends_on: [backend]
+volumes:
+  pgdata:

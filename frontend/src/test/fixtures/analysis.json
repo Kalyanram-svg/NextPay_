@@ -1,0 +1,187 @@
+{
+ "customer_reference": "CUST-A",
+ "period": "Six monthly statements labelled April-September, as in the original UCI dataset (2005). Historical statement data, not live banking data.",
+ "currency": "NT$",
+ "prediction": {
+  "id": 7,
+  "default_probability": 0.8348,
+  "risk_category": "High",
+  "predicted_class": 1,
+  "created_at": "2026-11-18T07:00:00Z",
+  "threshold_used": 0.5
+ },
+ "health": {
+  "credit_limit": 80000,
+  "latest_bill": 76500,
+  "average_monthly_bill": 55325.0,
+  "average_monthly_payment": 1800.0,
+  "total_payments": 10800,
+  "latest_repayment_status": {
+   "code": 2,
+   "label": "Delayed by two months"
+  },
+  "repayment": {
+   "delayed_months": 2,
+   "on_time_months": 1,
+   "neutral_months": 3,
+   "unknown_months": 0,
+   "max_delay": 2,
+   "complete": true,
+   "summary": "Payment delays in 2 of 6 months."
+  },
+  "notes": [
+   "Average monthly bill includes all six statements; negative statements (credit balances) lower the average.",
+   "The six bills are separate monthly snapshots - their total is not the customer's current debt."
+  ]
+ },
+ "utilisation": {
+  "credit_limit": 80000,
+  "latest_bill": 76500,
+  "latest_positive_balance": 76500,
+  "utilisation_pct": 95.62,
+  "band": "Very high",
+  "headroom": 3500,
+  "average_utilisation_pct": 69.15,
+  "monthly": [
+   {
+    "month": "Apr",
+    "bill": 10200,
+    "utilisation_pct": 12.75,
+    "credit_balance": false
+   },
+   {
+    "month": "May",
+    "bill": 48900,
+    "utilisation_pct": 61.12,
+    "credit_balance": false
+   },
+   {
+    "month": "Jun",
+    "bill": 52000,
+    "utilisation_pct": 65.0,
+    "credit_balance": false
+   },
+   {
+    "month": "Jul",
+    "bill": 70250,
+    "utilisation_pct": 87.81,
+    "credit_balance": false
+   },
+   {
+    "month": "Aug",
+    "bill": 74100,
+    "utilisation_pct": 92.62,
+    "credit_balance": false
+   },
+   {
+    "month": "Sep",
+    "bill": 76500,
+    "utilisation_pct": 95.62,
+    "credit_balance": false
+   }
+  ],
+  "trend": "rising",
+  "observation": "The latest statement represents a very high proportion of the available credit limit.",
+  "basis": "Statement-based indicator from historical monthly bills (illustrative bands, not a banking standard)."
+ },
+ "trend": {
+  "months": [
+   {
+    "month": "Apr",
+    "month_name": "April",
+    "status_code": -1,
+    "status_label": "Paid on time",
+    "status_kind": "on_time",
+    "bill": 10200,
+    "payment": 1500
+   },
+   {
+    "month": "May",
+    "month_name": "May",
+    "status_code": 0,
+    "status_label": "Revolving credit (minimum paid)",
+    "status_kind": "neutral",
+    "bill": 48900,
+    "payment": 1800
+   },
+   {
+    "month": "Jun",
+    "month_name": "June",
+    "status_code": 0,
+    "status_label": "Revolving credit (minimum paid)",
+    "status_kind": "neutral",
+    "bill": 52000,
+    "payment": 2000
+   },
+   {
+    "month": "Jul",
+    "month_name": "July",
+    "status_code": 0,
+    "status_label": "Revolving credit (minimum paid)",
+    "status_kind": "neutral",
+    "bill": 70250,
+    "payment": 2500
+   },
+   {
+    "month": "Aug",
+    "month_name": "August",
+    "status_code": 2,
+    "status_label": "Delayed by two months",
+    "status_kind": "delayed",
+    "bill": 74100,
+    "payment": 3000
+   },
+   {
+    "month": "Sep",
+    "month_name": "September",
+    "status_code": 2,
+    "status_label": "Delayed by two months",
+    "status_kind": "delayed",
+    "bill": 76500,
+    "payment": 0
+   }
+  ],
+  "delayed_months": 2,
+  "on_time_months": 1,
+  "other_months": 3,
+  "max_delay": 2,
+  "direction": "deteriorating",
+  "observation": "Repayment status deteriorated during the latest months.",
+  "earlier_avg_delay": 0.0,
+  "recent_avg_delay": 1.33,
+  "period": "Six monthly statements labelled April-September, as in the original UCI dataset (2005). Historical statement data, not live banking data.",
+  "rule": "Compares the average months of delay in Jul-Sep with Apr-Jun. Status 0 and -2 count as no delay but not as on time."
+ },
+ "profile": {
+  "repayment_profile": "Occasional Late Payer",
+  "labels": [
+   {
+    "name": "Occasional Late Payer",
+    "kind": "repayment",
+    "explanation": "Payment delays recorded in 2 of 6 months (rule: 1-2)."
+   },
+   {
+    "name": "High Credit Utilization",
+    "kind": "tag",
+    "explanation": "Latest statement uses 96% of the credit limit (rule: above 80%)."
+   }
+  ],
+  "note": "Descriptive groups from simple rules. They are separate from the model's predicted risk category and are not banking decisions."
+ },
+ "anomalies": [
+  {
+   "type": "BILL_INCREASE",
+   "type_label": "Unusual bill increase",
+   "month": "May",
+   "previous_amount": 10200,
+   "current_amount": 48900,
+   "explanation": "Bill amount increased by 379% compared with April.",
+   "rule": "Increase of at least 150% and NT$ 10,000",
+   "severity": "Significant Change",
+   "key": "BILL_INCREASE:BILL_AMT5",
+   "review_status": "Not reviewed",
+   "reviewed_at": null
+  }
+ ],
+ "watchlisted": false
+}

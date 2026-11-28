@@ -1,0 +1,24 @@
+
+# Secrets and environment variables
+.env
+.env.*
+!.env.example
+!**/.env.example
+
+# Python
+__pycache__/
+.pytest_cache/
+.venv/
+.venv*/
+venv/
+*.py[cod]
+
+# Node
+node_modules/
+dist/
+
+# Vercel
+.vercel/
+
+# E2E artifacts
+e2e/downloads/

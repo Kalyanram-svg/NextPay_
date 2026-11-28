@@ -1,0 +1,84 @@
+@import "tailwindcss";
+
+/* `dark:` utilities apply inside the app shell when the user picks dark mode (html.dark). */
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-sans: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
+  --color-canvas: #F7F8FA;
+  --color-card: #FFFFFF;
+  --color-sidebar: #FFFFFF;
+  --color-ink: #172033;
+  --color-muted: #687386;
+  --color-placeholder: #A0A8B6;
+  --color-primary: #2457C5;
+  --color-primary-dark: #1C469F;
+  --color-primary-soft: #EAF0FB;
+  --color-line: #E7EAF0;
+  --color-risk-high: #D94B4B;
+  --color-risk-medium: #D99A32;
+  --color-risk-low: #23865B;
+  /* soft backgrounds and readable text for risk chips, badges and suggestion cards */
+  --color-risk-high-soft: #FBEDED;
+  --color-risk-medium-soft: #FBF3E6;
+  --color-risk-low-soft: #E8F4EE;
+  --color-risk-high-ink: #9E2F2F;
+  --color-risk-medium-ink: #B07A1E;
+  --color-risk-low-ink: #1B6A48;
+  /* alerts */
+  --color-alert-error-bg: #FDF3F3;
+  --color-alert-error-line: #F2CACA;
+  --color-alert-success-bg: #F0F8F4;
+  --color-alert-success-line: #C4E3D3;
+  --color-alert-info-line: #CCD9F3;
+  --color-alert-warn-bg: #FCF6EC;
+  --color-alert-warn-line: #EFD9B2;
+  --color-alert-warn-ink: #8A5D12;
+  /* charts */
+  --color-chart-soft: #9DB5E8;
+  --color-chart-soft-2: #EDCB91;
+  --color-overlay: rgba(23, 32, 51, 0.4);
+  --radius-card: 12px;
+  --shadow-card: 0 1px 2px rgba(23, 32, 51, 0.04), 0 1px 3px rgba(23, 32, 51, 0.06);
+}
+
+/* NextPay dark palette. Only the app shell sets html.dark; sign-in/register keep their own blue theme. */
+html.dark {
+  color-scheme: dark;
+  --color-canvas: #0F172A;
+  --color-card: #1E293B;
+  --color-sidebar: #111827;
+  --color-ink: #F8FAFC;
+  --color-muted: #CBD5E1;
+  --color-placeholder: #64748B;
+  --color-primary: #3B82F6;
+  --color-primary-dark: #93C5FD;
+  --color-primary-soft: #1E3A5F;
+  --color-line: #334155;
+  --color-risk-high: #F87171;
+  --color-risk-medium: #FBBF24;
+  --color-risk-low: #34D399;
+  --color-risk-high-soft: #3F1D24;
+  --color-risk-medium-soft: #3B2F14;
+  --color-risk-low-soft: #123B2E;
+  --color-risk-high-ink: #FCA5A5;
+  --color-risk-medium-ink: #FCD34D;
+  --color-risk-low-ink: #6EE7B7;
+  --color-alert-error-bg: #3F1D24;
+  --color-alert-error-line: #7F1D1D;
+  --color-alert-success-bg: #123B2E;
+  --color-alert-success-line: #166534;
+  --color-alert-info-line: #1E40AF;
+  --color-alert-warn-bg: #3B2F14;
+  --color-alert-warn-line: #854D0E;
+  --color-alert-warn-ink: #FCD34D;
+  --color-chart-soft: #60A5FA;
+  --color-chart-soft-2: #FCD34D;
+  --color-overlay: rgba(2, 6, 23, 0.6);
+  --shadow-card: 0 1px 2px rgba(0, 0, 0, 0.3), 0 1px 3px rgba(0, 0, 0, 0.35);
+}
+
+html, body, #root { height: 100%; }
+body { @apply bg-canvas text-ink font-sans antialiased; font-feature-settings: "cv11", "tnum"; }
+.num { font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 2px; }

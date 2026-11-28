@@ -1,0 +1,29 @@
+{
+  "source": "Saved inside the model artifact (`test_metrics`). Measured on the notebook's 20% stratified hold-out set (random_state=42) BEFORE the final pipeline was refit on all 30,000 rows (see artifact `training_note`).",
+  "metrics": {
+    "accuracy": 0.7821666666666667,
+    "precision": 0.5070028011204482,
+    "recall": 0.5455915599095704,
+    "f1_score": 0.5255898366606171,
+    "roc_auc": 0.7646567826751217,
+    "pr_auc": 0.537098299823572,
+    "balanced_accuracy": 0.6974694371343273,
+    "specificity": 0.8493473143590841
+  },
+  "threshold": 0.5,
+  "test_rows": 6000,
+  "confusion_matrix": {
+    "tn": 3969,
+    "fp": 704,
+    "fn": 603,
+    "tp": 724
+  },
+  "confusion_matrix_source": "Derived arithmetically from the saved accuracy/precision/recall/specificity and the hold-out class counts; it reproduces all four saved metrics exactly.",
+  "unavailable": {
+    "roc_curve": "The artifact stores only summary metrics, not hold-out probabilities, and the final model was refit on every dataset row - no untouched data remains to plot curves.",
+    "pr_curve": "Same reason as the ROC curve.",
+    "brier_score": "Requires hold-out probabilities, which were not saved.",
+    "calibration": "Requires hold-out probabilities, which were not saved."
+  },
+  "training_note": "Final deployment pipeline refit on all 30,000 labelled rows. Hold-out metrics were measured before the final refit. Random Forest settings: 160 trees, min_samples_leaf=3."
+}

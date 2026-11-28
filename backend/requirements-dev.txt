@@ -1,0 +1,7 @@
+
+-r requirements.txt
+
+# Testing dependencies
+pytest
+pypdf==7.1.1
+httpx

@@ -1,0 +1,10 @@
+
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "functions": {
+    "app/main.py": {
+      "includeFiles": "artifacts/**",
+      "excludeFiles": "{tests/**,scripts/**,original_ml_files/**,alembic/**,**/*.ipynb}"
+    }
+  }
+}
