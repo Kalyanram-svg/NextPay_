@@ -3,12 +3,13 @@ import csv
 import io
 from datetime import date
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import StreamingResponse
 from sqlalchemy import asc, desc, func, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
+from app.config import get_settings
 from app.dependencies import get_current_user, get_model
 from app.ml.feature_engineering import ENGINEERED_FEATURES, RAW_FEATURES
 from app.ml.model_loader import LoadedModel
@@ -18,6 +19,7 @@ from app.services.analytics_service import scoped
 from app.utils.timezones import DEFAULT_TZ, resolve_tz
 from app.services.audit_service import log_activity
 from app.services.prediction_service import build_prediction, get_or_create_model_version, predict_rows
+from app.services.rate_limit_service import enforce_rate_limits
 
 router = APIRouter(prefix="/api", tags=["predictions"])
 
@@ -37,8 +39,13 @@ def owned_prediction(db: Session, user: User, prediction_id: int) -> Prediction:
 
 
 @router.post("/predict", response_model=PredictionOut, status_code=201)
-def predict(body: CustomerInput, user: User = Depends(get_current_user),
+def predict(body: CustomerInput, request: Request, user: User = Depends(get_current_user),
             model: LoadedModel = Depends(get_model), db: Session = Depends(get_db)):
+    settings = get_settings()
+    enforce_rate_limits(request, [
+        ("user", f"prediction:user:{user.id}", 60, settings.PREDICTION_PER_USER_PER_MINUTE),
+        ("ip", "prediction", 60, settings.PREDICTION_PER_IP_PER_MINUTE),
+    ], db=db)
     raw = body.model_dump()
     result = predict_rows(model, [raw])[0]
     mv = get_or_create_model_version(db, model)

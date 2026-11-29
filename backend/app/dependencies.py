@@ -1,5 +1,8 @@
 """Shared FastAPI dependencies: DB session, current user, loaded model."""
+from datetime import datetime, timedelta, timezone
+
 from fastapi import Depends, HTTPException, Request, status
+from sqlalchemy import func, update
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy.orm import Session
 
@@ -28,6 +31,32 @@ def get_current_user(
     user = db.get(User, user_id)
     if user is None or not user.is_active:
         raise unauthorized
+    if user.is_demo:
+        now = datetime.now(timezone.utc)
+        # Authentication runs before an endpoint can perform business writes. Guard that
+        # invariant explicitly before committing the heartbeat in this request session.
+        if db.new or db.dirty or db.deleted:
+            raise HTTPException(status_code=503, detail="Unable to safely refresh demo workspace activity.")
+        try:
+            refreshed = db.execute(
+                update(User)
+                .where(
+                    User.id == user.id,
+                    User.is_demo.is_(True),
+                    (User.last_activity_at.is_(None))
+                    | (User.last_activity_at < now - timedelta(minutes=15)),
+                )
+                .values(last_activity_at=func.now())
+                .returning(User.last_activity_at)
+            ).scalar_one_or_none()
+            if refreshed is not None:
+                # At this point the only pending write is the guarded atomic activity update.
+                db.commit()
+                user.last_activity_at = refreshed
+        except Exception as exc:
+            # Fail closed for demo access if activity cannot be persisted: cleanup eligibility
+            # must not silently become stale while a visitor is actively using the workspace.
+            raise HTTPException(status_code=503, detail="Unable to refresh demo workspace activity.") from exc
     return user
 
 

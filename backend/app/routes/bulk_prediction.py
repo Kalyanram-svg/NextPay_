@@ -2,7 +2,7 @@ import csv
 import io
 from collections import Counter
 
-from fastapi import APIRouter, Depends, File, HTTPException, UploadFile
+from fastapi import APIRouter, Depends, File, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -15,6 +15,7 @@ from app.models import BulkUpload, Prediction, User
 from app.schemas import BulkUploadDetail, BulkUploadOut
 from app.services.bulk_prediction import process_bulk_upload
 from app.services.audit_service import log_activity
+from app.services.rate_limit_service import enforce_rate_limits
 from app.utils.csv_validation import CSVFileError, RAW_FEATURES, template_csv, validate_row_detailed
 
 router = APIRouter(prefix="/api", tags=["bulk"])
@@ -38,9 +39,15 @@ def download_template():
 
 
 @router.post("/predict/bulk", response_model=BulkUploadDetail, status_code=201)
-async def bulk_predict(file: UploadFile = File(...), user: User = Depends(get_current_user),
+async def bulk_predict(request: Request, file: UploadFile = File(...), user: User = Depends(get_current_user),
                        model: LoadedModel = Depends(get_model), db: Session = Depends(get_db)):
     settings = get_settings()
+    enforce_rate_limits(request, [
+        ("user", f"bulk:user:{user.id}", 60, settings.BULK_PER_USER_PER_MINUTE),
+        ("user", f"bulk:user:{user.id}", 3600, settings.BULK_PER_USER_PER_HOUR),
+        ("ip", "bulk", 60, settings.BULK_PER_IP_PER_MINUTE),
+        ("ip", "bulk", 3600, settings.BULK_PER_IP_PER_HOUR),
+    ], db=db)
     name = (file.filename or "")[:255]
     log_activity(db, user.id, "BULK_UPLOAD_STARTED", None, {"file_name": name})
 

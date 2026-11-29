@@ -22,3 +22,10 @@ dist/
 
 # E2E artifacts
 e2e/downloads/
+
+# Generated pytest output reports
+/backend/pytest-complete-final.txt
+/backend/pytest-output-final.txt
+/backend/pytest-output-full.txt
+/backend/pytest-output.txt
+/backend/pytest-targeted.txt

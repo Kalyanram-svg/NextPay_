@@ -18,10 +18,26 @@ class Settings(BaseSettings):
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30
 
-    # Local college-demo entry. The endpoint is additionally restricted to loopback clients.
-    DEMO_MODE_ENABLED: bool = True
+    # Automatic demo access is disabled until explicitly enabled for a tested deployment.
+    DEMO_MODE_ENABLED: bool = False
     DEMO_USER_EMAIL: str | None = None
     DEMO_MODE_ALLOW_TEST_CLIENTS: bool = False
+
+    RATE_LIMIT_ENABLED: bool = True
+    RATE_LIMIT_HASH_SECRET: str = ""
+    TRUST_PROXY_HEADERS: bool = False
+    DEMO_SESSION_PER_IP_PER_MINUTE: int = 20
+    DEMO_SESSION_PER_IP_PER_HOUR: int = 100
+    PREDICTION_PER_USER_PER_MINUTE: int = 30
+    PREDICTION_PER_IP_PER_MINUTE: int = 60
+    BULK_PER_USER_PER_MINUTE: int = 5
+    BULK_PER_USER_PER_HOUR: int = 20
+    BULK_PER_IP_PER_MINUTE: int = 10
+    BULK_PER_IP_PER_HOUR: int = 40
+    DEMO_RETENTION_DAYS: int = 30
+    DEMO_CLEANUP_BATCH_SIZE: int = 100
+    DEMO_CLEANUP_MAX_BATCHES: int = 10
+    CRON_SECRET: str = ""
 
     MODEL_PATH: str = "artifacts/credit_default_best_model_final.pkl"
     METRICS_PATH: str = "artifacts/model_metrics.json"

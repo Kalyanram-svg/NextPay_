@@ -5,6 +5,7 @@ import time
 
 import pytest
 
+from app.config import get_settings
 from app.ml.feature_engineering import RAW_FEATURES
 from app.utils.csv_validation import validate_row, validate_row_detailed
 from tests.conftest import GOOD, SAMPLE, register_and_login
@@ -91,7 +92,7 @@ def test_row_limit_boundary(client, auth):
 
 
 def test_size_limit_boundary(client, auth):
-    limit = 5 * 1024 * 1024
+    limit = int(get_settings().BULK_MAX_FILE_MB * 1024 * 1024)
     base = make_csv([GOOD])
     exact = base + b"\n" * (limit - len(base))  # blank lines are ignored by the parser
     assert len(exact) == limit

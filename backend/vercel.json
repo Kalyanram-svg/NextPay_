@@ -6,5 +6,11 @@
       "includeFiles": "artifacts/**",
       "excludeFiles": "{tests/**,scripts/**,original_ml_files/**,alembic/**,**/*.ipynb}"
     }
-  }
+  },
+  "crons": [
+    {
+      "path": "/api/internal/cron/demo-cleanup",
+      "schedule": "0 3 * * *"
+    }
+  ]
 }

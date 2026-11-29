@@ -9,7 +9,7 @@ from fastapi.responses import JSONResponse
 from app.config import get_settings
 from app.database import SessionLocal
 from app.services.integrity_service import initialize_model
-from app.routes import admin, analytics, auth, bulk_prediction, disputes, financial, insights, prediction, reports, system
+from app.routes import admin, analytics, auth, bulk_prediction, disputes, financial, insights, internal, prediction, reports, system
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("creditshield")
@@ -40,7 +40,7 @@ async def unhandled(request: Request, exc: Exception):
     return JSONResponse(status_code=500, content={"detail": "An unexpected server error occurred."})
 
 
-for r in (auth, insights, financial, prediction, bulk_prediction, analytics, reports, system, admin, disputes):
+for r in (auth, insights, financial, prediction, bulk_prediction, analytics, reports, system, admin, disputes, internal):
     app.include_router(r.router)
 
 app.include_router(disputes.customer_router)
