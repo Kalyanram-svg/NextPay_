@@ -1,4 +1,5 @@
 """SQLAlchemy engine and session management."""
+
 from sqlalchemy import create_engine
 from sqlalchemy.orm import DeclarativeBase, sessionmaker
 
@@ -8,12 +9,16 @@ from app.config import get_settings
 engine = create_engine(
     get_settings().DATABASE_URL,
     pool_pre_ping=True,
-    pool_size=1,
-    max_overflow=0,
+    pool_size=3,
+    max_overflow=2,
     future=True,
 )
 
-SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False)
+SessionLocal = sessionmaker(
+    bind=engine,
+    autoflush=False,
+    expire_on_commit=False,
+)
 
 
 class Base(DeclarativeBase):
