@@ -62,7 +62,7 @@ def log_activity(db: Session, user_id: int | None, activity_type: str,
 def audit_query(db: Session, *, user_id: int | None = None, only_user: bool = True, system_only: bool = False,
                 search: str | None = None, activity_type: str | None = None, status: str | None = None,
                 entity_type: str | None = None, start=None, end=None, tz: str | None = None,
-                page: int = 1, page_size: int = 25) -> dict:
+                page: int = 1, page_size: int = 25, mask_actor: bool = False) -> dict:
     """Shared, filtered and paginated audit query.
     Regular users: only_user=True with their own id. Admins: only_user=False (optionally user_id / system_only)."""
     from sqlalchemy import desc, func, or_, select
@@ -94,8 +94,9 @@ def audit_query(db: Session, *, user_id: int | None = None, only_user: bool = Tr
                       .offset((page - 1) * page_size).limit(page_size)).all()
     items = []
     for log, email in rows:
+        actor = "System" if log.user_id is None else ("Workspace" if mask_actor else email)
         items.append({"id": log.id, "activity_type": log.activity_type, "reference_id": log.reference_id,
                       "entity_type": log.entity_type, "status": log.status, "metadata": log.meta,
                       "created_at": log.created_at, "user_id": log.user_id,
-                      "actor": email if log.user_id is not None else "System"})
+                      "actor": actor})
     return {"items": items, "total": total, "page": page, "page_size": page_size}

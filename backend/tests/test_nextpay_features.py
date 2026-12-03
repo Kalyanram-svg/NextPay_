@@ -94,19 +94,16 @@ def test_anomaly_rules():
 
 
 # ---------------------------------------------------------------- customer analysis endpoint
-def test_financial_analysis_endpoint_is_read_only_and_owned(client, auth):
+def test_financial_analysis_endpoint_is_read_only_and_public(client, auth):
     p = make_prediction(client, auth, "FA-1")
     before = pred_count()
-    r = client.get(f"/api/predictions/{p['id']}/financial-analysis", headers=auth)
+    r = client.get(f"/api/predictions/{p['id']}/financial-analysis")
     assert r.status_code == 200
     body = r.json()
     assert body["currency"] == "NT$" and "April" in body["period"] and "September" in body["period"]
     assert body["prediction"]["default_probability"] == p["default_probability"]
     assert {"health", "utilisation", "trend", "profile", "anomalies", "watchlisted"} <= set(body)
     assert pred_count() == before
-    other = register_and_login(client, "fa-other@example.com")
-    assert client.get(f"/api/predictions/{p['id']}/financial-analysis", headers=other).status_code == 404
-    assert client.get(f"/api/predictions/{p['id']}/financial-analysis").status_code == 401
 
 
 # ---------------------------------------------------------------- anomaly monitor
@@ -127,8 +124,6 @@ def test_anomaly_monitor_filters_and_review(client, auth):
     assert client.get("/api/financial/anomalies?review=reviewed", headers=auth).json()["flags"] == []
     bad = client.put("/api/financial/anomalies/review", headers=auth, json={**body, "anomaly_key": "NOPE:X"})
     assert bad.status_code == 404
-    other = register_and_login(client, "an-other@example.com")
-    assert client.put("/api/financial/anomalies/review", headers=other, json=body).status_code == 404
     with SessionLocal() as db:
         assert db.scalar(select(func.count(AuditLog.id)).where(AuditLog.activity_type == "ANOMALY_REVIEWED")) == 2
 
@@ -161,14 +156,12 @@ def test_watchlist_add_list_remove_no_duplicates(client, auth):
     assert sorted(actions) == ["WATCHLIST_ADDED", "WATCHLIST_REMOVED"]
 
 
-def test_watchlist_is_per_user_and_owned(client, auth):
+def test_watchlist_is_shared_and_validates_reference(client, auth):
     make_prediction(client, auth, "WL-2")
-    other = register_and_login(client, "wl-other@example.com")
-    assert client.post("/api/watchlist", headers=other, json={"customer_reference": "WL-2"}).status_code == 404
-    client.post("/api/watchlist", headers=auth, json={"customer_reference": "WL-2"})
-    assert client.get("/api/watchlist", headers=other).json()["items"] == []
-    assert client.delete("/api/watchlist/WL-2", headers=other).status_code == 404
-    assert client.post("/api/watchlist", headers=auth, json={"customer_reference": ""}).status_code == 422
+    assert client.post("/api/watchlist", json={"customer_reference": "WL-2"}).status_code == 201
+    assert len(client.get("/api/watchlist").json()["items"]) == 1
+    assert client.post("/api/watchlist", json={"customer_reference": ""}).status_code == 422
+    assert client.post("/api/watchlist", json={"customer_reference": "NOPE-999"}).status_code == 404
 
 
 def test_analysis_reports_watchlist_state(client, auth):
@@ -178,12 +171,10 @@ def test_analysis_reports_watchlist_state(client, auth):
 
 
 # ---------------------------------------------------------------- portfolio
-def test_portfolio_counts_each_customer_once_and_only_own_data(client, auth):
+def test_portfolio_counts_each_customer_once_in_shared_workspace(client, auth):
     make_prediction(client, auth, "PF-1")
     make_prediction(client, auth, "PF-1", high=False)  # latest record for PF-1 = GOOD
     make_prediction(client, auth, "PF-2")
-    other = register_and_login(client, "pf-other@example.com")
-    make_prediction(client, other, "PF-9")
     before = pred_count()
     r = client.get("/api/financial/portfolio", headers=auth).json()
     assert r["customers_in_portfolio"] == 2 and r["metrics"]["total_customers"] == 2

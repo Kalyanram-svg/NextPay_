@@ -84,6 +84,8 @@ def enforce_rate_limits(
         if db is not None and (db.new or db.dirty or db.deleted):
             raise RuntimeError("Rate limits must be committed before request business changes.")
         for scope, identifier, seconds, maximum in limits:
+            if maximum <= 0:
+                continue
             if scope == "ip":
                 bucket = f"{identifier}:{_ip_bucket(address)}:{seconds}"
             else:

@@ -17,6 +17,7 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import select, text
+from sqlalchemy.orm import Session
 
 from app.database import Base, SessionLocal, engine
 from app.main import app
@@ -53,116 +54,124 @@ def test_ml_artifacts_checksums_strictly_unmodified():
 
 
 @pytest.fixture
-def test_setup():
+def db_session():
+    db = SessionLocal()
+    try:
+        yield db
+    finally:
+        db.close()
+
+
+@pytest.fixture
+def test_setup(db_session: Session):
     """Sets up an isolated test user and prediction in the database."""
-    ref_a = "DSP-TEST-CUST-101"
-    with SessionLocal() as db:
-        # Create or retrieve user A
-        user_a = db.scalar(select(User).where(User.email == "dispute_officer_test_a@local.invalid"))
-        if not user_a:
-            user_a = User(
-                email="dispute_officer_test_a@local.invalid",
-                full_name="Dispute Officer A",
-                password_hash=hash_password("Password123!"),
-                role="USER",
-                is_active=True,
-                settings={},
-            )
-            db.add(user_a)
-            db.commit()
-            db.refresh(user_a)
-
-        # Create or retrieve user B (for isolation testing)
-        user_b = db.scalar(select(User).where(User.email == "dispute_officer_test_b@local.invalid"))
-        if not user_b:
-            user_b = User(
-                email="dispute_officer_test_b@local.invalid",
-                full_name="Dispute Officer B",
-                password_hash=hash_password("Password123!"),
-                role="USER",
-                is_active=True,
-                settings={},
-            )
-            db.add(user_b)
-            db.commit()
-            db.refresh(user_b)
-
-        # Get model version
-        mv_id = db.scalar(select(text("id FROM model_versions LIMIT 1")))
-        if not mv_id:
-            mv_id = 1
-
-        # Create test prediction for user A
-        existing_pred = db.scalar(
-            select(Prediction).where(Prediction.customer_reference == ref_a, Prediction.user_id == user_a.id)
+    # Create or retrieve user A
+    user_a = db_session.scalar(select(User).where(User.email == "dispute_officer_test_a@local.invalid"))
+    if not user_a:
+        user_a = User(
+            email="dispute_officer_test_a@local.invalid",
+            full_name="Dispute Officer A",
+            password_hash=hash_password("Password123!"),
+            role="USER",
+            is_active=True,
+            settings={},
         )
-        if not existing_pred:
-            sample_inputs = {
-                "LIMIT_BAL": 90000,
-                "SEX": 1,
-                "EDUCATION": 2,
-                "MARRIAGE": 1,
-                "AGE": 35,
-                "PAY_0": 2,
-                "PAY_2": 2,
-                "PAY_3": 0,
-                "PAY_4": 0,
-                "PAY_5": 0,
-                "PAY_6": 0,
-                "BILL_AMT1": 85000,
-                "BILL_AMT2": 82000,
-                "BILL_AMT3": 79000,
-                "BILL_AMT4": 75000,
-                "BILL_AMT5": 71000,
-                "BILL_AMT6": 68000,
-                "PAY_AMT1": 3000,
-                "PAY_AMT2": 3000,
-                "PAY_AMT3": 2500,
-                "PAY_AMT4": 2000,
-                "PAY_AMT5": 2000,
-                "PAY_AMT6": 2000,
-            }
-            existing_pred = Prediction(
-                user_id=user_a.id,
-                customer_reference=ref_a,
-                original_input_data=sample_inputs,
-                engineered_features={"AVG_BILL_AMT": 76666.67},
-                default_probability=0.685,
-                predicted_class=1,
-                risk_category="High",
-                threshold_used=0.5,
-                model_version_id=mv_id,
-            )
-            db.add(existing_pred)
-            db.commit()
-            db.refresh(existing_pred)
+        db_session.add(user_a)
+        db_session.commit()
+        db_session.refresh(user_a)
 
-        setup = {
-            "user_a": user_a,
-            "user_b": user_b,
-            "token_a": create_access_token(user_a.id)[0],
-            "token_b": create_access_token(user_b.id)[0],
-            "prediction_a": existing_pred,
-            "customer_ref_a": ref_a,
+    # Create or retrieve user B (for isolation testing)
+    user_b = db_session.scalar(select(User).where(User.email == "dispute_officer_test_b@local.invalid"))
+    if not user_b:
+        user_b = User(
+            email="dispute_officer_test_b@local.invalid",
+            full_name="Dispute Officer B",
+            password_hash=hash_password("Password123!"),
+            role="USER",
+            is_active=True,
+            settings={},
+        )
+        db_session.add(user_b)
+        db_session.commit()
+        db_session.refresh(user_b)
+
+    # Get model version
+    mv_id = db_session.scalar(select(text("id FROM model_versions LIMIT 1")))
+    if not mv_id:
+        mv_id = 1
+
+    # Create test prediction for user A
+    ref_a = "DSP-TEST-CUST-101"
+    existing_pred = db_session.scalar(
+        select(Prediction).where(Prediction.customer_reference == ref_a, Prediction.user_id == user_a.id)
+    )
+    if not existing_pred:
+        sample_inputs = {
+            "LIMIT_BAL": 90000,
+            "SEX": 1,
+            "EDUCATION": 2,
+            "MARRIAGE": 1,
+            "AGE": 35,
+            "PAY_0": 2,
+            "PAY_2": 2,
+            "PAY_3": 0,
+            "PAY_4": 0,
+            "PAY_5": 0,
+            "PAY_6": 0,
+            "BILL_AMT1": 85000,
+            "BILL_AMT2": 82000,
+            "BILL_AMT3": 79000,
+            "BILL_AMT4": 75000,
+            "BILL_AMT5": 71000,
+            "BILL_AMT6": 68000,
+            "PAY_AMT1": 3000,
+            "PAY_AMT2": 3000,
+            "PAY_AMT3": 2500,
+            "PAY_AMT4": 2000,
+            "PAY_AMT5": 2000,
+            "PAY_AMT6": 2000,
         }
+        existing_pred = Prediction(
+            user_id=user_a.id,
+            customer_reference=ref_a,
+            original_input_data=sample_inputs,
+            engineered_features={"AVG_BILL_AMT": 76666.67},
+            default_probability=0.685,
+            predicted_class=1,
+            risk_category="High",
+            threshold_used=0.5,
+            model_version_id=mv_id,
+        )
+        db_session.add(existing_pred)
+        db_session.commit()
+        db_session.refresh(existing_pred)
 
-    yield setup
+    token_a, _ = create_access_token(user_a.id)
+    token_b, _ = create_access_token(user_b.id)
+
+    yield {
+        "user_a": user_a,
+        "user_b": user_b,
+        "token_a": token_a,
+        "token_b": token_b,
+        "prediction_a": existing_pred,
+        "customer_ref_a": ref_a,
+    }
 
     # Clean up test disputes
-    with SessionLocal.begin() as db:
-        db.execute(
-            text("DELETE FROM customer_data_disputes WHERE customer_reference = :ref"),
-            {"ref": ref_a},
-        )
+    db_session.execute(
+        text("DELETE FROM customer_data_disputes WHERE customer_reference = :ref"),
+        {"ref": ref_a},
+    )
+    db_session.commit()
 
 
-def test_create_dispute_and_preserves_original_prediction(test_setup):
+def test_create_dispute_and_preserves_original_prediction(test_setup, db_session: Session):
     """Test 1: Creating a dispute stores original value and does not alter prediction inputs."""
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {test_setup['token_a']}"}
-    with SessionLocal() as db:
-        pred_before = db.get(Prediction, test_setup["prediction_a"].id)
-        orig_bill1 = pred_before.original_input_data["BILL_AMT1"]
+    pred_before = db_session.get(Prediction, test_setup["prediction_a"].id)
+    orig_bill1 = pred_before.original_input_data["BILL_AMT1"]
     assert orig_bill1 == 85000
 
     payload = {
@@ -187,10 +196,10 @@ def test_create_dispute_and_preserves_original_prediction(test_setup):
     assert data["dispute_reference"].startswith("DSP-")
 
     # Verify original prediction is strictly unmodified
-    with SessionLocal() as db:
-        pred_after = db.get(Prediction, test_setup["prediction_a"].id)
-        assert pred_after.original_input_data["BILL_AMT1"] == 85000
-        assert pred_after.default_probability == 0.685
+    db_session.expire_all()
+    pred_after = db_session.get(Prediction, test_setup["prediction_a"].id)
+    assert pred_after.original_input_data["BILL_AMT1"] == 85000
+    assert pred_after.default_probability == 0.685
 
 
 def test_reject_unsupported_field_and_invalid_category(test_setup):
@@ -239,7 +248,7 @@ def test_reject_missing_customer(test_setup):
     assert res.status_code == 404
 
 
-def test_dispute_status_lifecycle_and_verification(test_setup):
+def test_dispute_status_lifecycle_and_verification(test_setup, db_session: Session):
     """Test 4: Received -> Under Review -> Resolved with notes and verified correction value."""
     client = TestClient(app)
     headers = {"Authorization": f"Bearer {test_setup['token_a']}"}
@@ -314,37 +323,34 @@ def test_dispute_rejection_workflow(test_setup):
     assert r_res.json()["resolved_at"] is not None
 
 
-def test_user_isolation(test_setup):
-    """Test 6: User B cannot view or modify User A's dispute records."""
+def test_shared_workspace_disputes_accessible_without_auth(test_setup):
+    """Test 6: Disputes created in the shared workspace are publicly accessible without auth headers."""
     client = TestClient(app)
-    headers_a = {"Authorization": f"Bearer {test_setup['token_a']}"}
-    headers_b = {"Authorization": f"Bearer {test_setup['token_b']}"}
 
-    # Create dispute as user A
     payload = {
         "customer_reference": test_setup["customer_ref_a"],
         "disputed_field": "PAY_AMT1",
         "reported_value": 5000.0,
         "dispute_category": "Incorrect Payment Amount",
-        "description": "User A customer dispute",
+        "description": "Shared workspace customer dispute",
     }
-    c_res = client.post("/api/disputes", json=payload, headers=headers_a)
+    c_res = client.post("/api/disputes", json=payload)
     assert c_res.status_code == 201
     dispute_id = c_res.json()["id"]
+    assert c_res.json()["reviewer_email"] is None
 
-    # User B attempts to access dispute: returns 404
-    get_res = client.get(f"/api/disputes/{dispute_id}", headers=headers_b)
-    assert get_res.status_code == 404
+    get_res = client.get(f"/api/disputes/{dispute_id}")
+    assert get_res.status_code == 200
 
-    # User B attempts to patch dispute: returns 404
-    patch_res = client.patch(f"/api/disputes/{dispute_id}", json={"status": "Resolved"}, headers=headers_b)
-    assert patch_res.status_code == 404
+    patch_res = client.patch(f"/api/disputes/{dispute_id}", json={"status": "Resolved"})
+    assert patch_res.status_code == 200
+    assert patch_res.json()["status"] == "Resolved"
+    assert patch_res.json()["reviewer_email"] is None
 
-    # User B dispute list does not contain User A's dispute
-    list_res = client.get("/api/disputes", headers=headers_b)
+    list_res = client.get("/api/disputes")
     assert list_res.status_code == 200
     ids = [item["id"] for item in list_res.json()["items"]]
-    assert dispute_id not in ids
+    assert dispute_id in ids
 
 
 def test_customer_disputes_overview_endpoint(test_setup):

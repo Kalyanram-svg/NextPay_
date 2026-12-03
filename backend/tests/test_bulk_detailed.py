@@ -124,7 +124,6 @@ def test_upload_start_and_rejection_are_audited(client, auth):
     assert sorted(l["status"] for l in done) == ["FAILURE", "SUCCESS"]
 
 
-def test_error_report_ownership(client, auth):
+def test_error_report_is_publicly_accessible(client, auth):
     b = upload(client, auth, make_csv([{**GOOD, "SEX": "9"}])).json()
-    other = register_and_login(client, "nosy@example.com")
-    assert client.get(f"/api/bulk-uploads/{b['id']}/error-report.csv", headers=other).status_code == 404
+    assert client.get(f"/api/bulk-uploads/{b['id']}/error-report.csv").status_code == 200

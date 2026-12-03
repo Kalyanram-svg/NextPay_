@@ -17,11 +17,17 @@ DELAY_CATEGORIES = {"none": "No delayed months", "1-2": "1-2 delayed months", "3
 BAND_ORDER = [name for _, name in cfg.UTILISATION_BANDS]
 
 
-def latest_records(db: Session, user_id: int) -> list[Prediction]:
-    ranked = select(Prediction.id, func.row_number().over(
-        partition_by=Prediction.customer_reference,
-        order_by=(Prediction.created_at.desc(), Prediction.id.desc())).label("rn")
-    ).where(Prediction.user_id == user_id).subquery()
+def latest_records(db: Session, user_id: int | None = None) -> list[Prediction]:
+    ranked_q = select(
+        Prediction.id,
+        func.row_number().over(
+            partition_by=Prediction.customer_reference,
+            order_by=(Prediction.created_at.desc(), Prediction.id.desc()),
+        ).label("rn"),
+    )
+    if user_id is not None:
+        ranked_q = ranked_q.where(Prediction.user_id == user_id)
+    ranked = ranked_q.subquery()
     ids = select(ranked.c.id).where(ranked.c.rn == 1)
     return db.scalars(select(Prediction).where(Prediction.id.in_(ids)).order_by(Prediction.customer_reference)).unique().all()
 
@@ -43,7 +49,7 @@ def customer_frame(records: list[Prediction]) -> pd.DataFrame:
     return pd.DataFrame(rows)
 
 
-def insights(db: Session, user_id: int, risk_category=None, profile_name=None, band=None, delay_category=None) -> dict:
+def insights(db: Session, user_id: int | None = None, risk_category=None, profile_name=None, band=None, delay_category=None) -> dict:
     df = customer_frame(latest_records(db, user_id))
     all_customers = len(df)
     if not df.empty:

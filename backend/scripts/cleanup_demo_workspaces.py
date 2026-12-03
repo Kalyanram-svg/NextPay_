@@ -1,4 +1,4 @@
-"""Manually clean up abandoned visitor workspaces.
+"""Manually clean up expired rate-limit buckets and legacy abandoned visitor workspaces.
 
 Run from backend/: python scripts/cleanup_demo_workspaces.py --dry-run
 """

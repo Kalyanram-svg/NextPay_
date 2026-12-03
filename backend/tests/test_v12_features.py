@@ -88,19 +88,20 @@ def test_unchanged_simulation_reproduces_the_original(client, auth):
     assert b["changed_fields"] == [] and b["simulation"]["risk_category"] == original["risk_category"]
 
 
-def test_simulation_uses_the_configured_threshold(client, auth):
+from tests.test_rbac import admin  # noqa: F401
+
+
+def test_simulation_uses_the_configured_threshold(client, auth, admin):  # noqa: F811
     original = make_prediction(client, auth, "SIM-THR")
-    client.put("/api/settings/threshold", headers=auth, json={"threshold": 0.9, "acknowledge": True})
+    client.put("/api/settings/threshold", headers=admin, json={"threshold": 0.9, "acknowledge": True})
     b = client.post("/api/predict/simulate", headers=auth, json={"prediction_id": original["id"], "inputs": SAMPLE}).json()
     assert b["simulation"]["threshold_used"] == 0.9 and b["simulation"]["predicted_class"] == 0
 
 
-def test_simulation_validation_ownership_and_model_unavailable(client, auth):
+def test_simulation_validation_and_model_unavailable(client, auth):
     original = make_prediction(client, auth, "SIM-V")
     bad = client.post("/api/predict/simulate", headers=auth, json={"prediction_id": original["id"], "inputs": {**SAMPLE, "SEX": 5}})
     assert bad.status_code == 422
-    other = register_and_login(client, "simthief@example.com")
-    assert client.post("/api/predict/simulate", headers=other, json={"prediction_id": original["id"], "inputs": SAMPLE}).status_code == 404
     assert client.post("/api/predict/simulate", headers=auth, json={"prediction_id": 999999, "inputs": SAMPLE}).status_code == 404
     saved = client.app.state.model
     client.app.state.model = None
@@ -129,17 +130,16 @@ def test_outcome_defaults_to_pending_and_can_be_updated(client, auth):
     assert types.count("OUTCOME_UPDATED") == 2
 
 
-def test_invalid_and_unauthorised_outcome_updates(client, auth):
+def test_invalid_outcome_updates(client, auth):
     p = make_prediction(client, auth, "OUT-2")
     assert client.put(f"/api/predictions/{p['id']}/outcome", headers=auth, json={"outcome": "MAYBE"}).status_code == 422
     assert client.put(f"/api/predictions/{p['id']}/outcome", headers=auth, json={"outcome": "PAID", "note": "x" * 201}).status_code == 422
-    other = register_and_login(client, "outthief@example.com")
-    assert client.put(f"/api/predictions/{p['id']}/outcome", headers=other, json={"outcome": "PAID"}).status_code == 404
-    assert client.get(f"/api/predictions/{p['id']}/outcome", headers=other).status_code == 404
     assert client.put("/api/predictions/999999/outcome", headers=auth, json={"outcome": "PAID"}).status_code == 404
 
 
 def test_outcome_accuracy_excludes_pending(client, auth):
+    empty = client.get("/api/analytics/outcomes").json()
+    assert empty["verified_accuracy"] is None and empty["verified"] == 0  # no misleading 0% accuracy
     tp = make_prediction(client, auth, "TP")                 # predicted default
     fp = make_prediction(client, auth, "FP")                 # predicted default
     tn = make_prediction(client, auth, "TN", high=False)     # predicted no default
@@ -152,8 +152,6 @@ def test_outcome_accuracy_excludes_pending(client, auth):
     assert (s["correct"], s["incorrect"], s["actual_defaults"], s["successful_payments"]) == (2, 1, 1, 2)
     assert s["verified_accuracy"] == pytest.approx(2 / 3)
     assert s["breakdown"] == {"true_positive": 1, "false_positive": 1, "false_negative": 0, "true_negative": 1}
-    empty = client.get("/api/analytics/outcomes", headers=register_and_login(client, "fresh@example.com")).json()
-    assert empty["verified_accuracy"] is None and empty["verified"] == 0  # no misleading 0% accuracy
 
 
 # ---------------------------------------------------------------- history and latest view
@@ -162,14 +160,11 @@ def test_history_is_chronological_and_never_mixes_customers(client, auth):
     make_prediction(client, auth, "HIST-B", at=datetime(2026, 10, 1, 6, tzinfo=UTC))
     a2 = make_prediction(client, auth, "HIST-A", at=datetime(2026, 11, 10, 6, tzinfo=UTC))
     a0 = make_prediction(client, auth, "HIST-A", at=datetime(2026, 8, 1, 6, tzinfo=UTC))
-    other = register_and_login(client, "histother@example.com")
-    make_prediction(client, other, "HIST-A")  # same reference, different user
     client.put(f"/api/predictions/{a2['id']}/outcome", headers=auth, json={"outcome": "DEFAULTED"})
     h = client.get(f"/api/predictions/{a1['id']}/history", headers=auth).json()
     assert [r["id"] for r in h["records"]] == [a0["id"], a1["id"], a2["id"]]
     assert [r["is_current"] for r in h["records"]] == [False, True, False]
     assert h["records"][2]["actual_outcome"] == "DEFAULTED" and h["records"][0]["actual_outcome"] == "PENDING"
-    assert client.get(f"/api/predictions/{a1['id']}/history", headers=other).status_code == 404
 
 
 def test_single_record_history(client, auth):
@@ -234,7 +229,7 @@ def test_preview_missing_columns_listed_and_limits(client, auth):
     assert "PAY_6" in r["missing_columns"] and r["columns"] == ["LIMIT_BAL", "SEX"]
     assert preview(client, auth, b"a", name="x.txt").status_code == 415
     assert preview(client, auth, b"x" * (5 * 1024 * 1024 + 1)).status_code == 413
-    assert client.post("/api/predict/bulk/preview", files={"file": ("p.csv", b"a", "text/csv")}).status_code == 401
+    assert client.post("/api/predict/bulk/preview", files={"file": ("p.csv", b"a", "text/csv")}).status_code == 200
 
 
 def test_bulk_upload_reports_physical_line_numbers_with_blank_lines(client, auth):
@@ -266,11 +261,10 @@ def test_risk_summary_pdf_has_all_sections(client, auth):
         assert expected in t, expected
 
 
-def test_risk_summary_for_bulk_record_and_ownership(client, auth):
+def test_risk_summary_for_bulk_record_and_public_access(client, auth):
     b = client.post("/api/predict/bulk", headers=auth, files={"file": ("s.csv", make_csv([GOOD]), "text/csv")}).json()
     pid = client.get("/api/predictions", headers=auth, params={"bulk_upload_id": b["id"]}).json()["items"][0]["id"]
     t = pdf_text(client.get(f"/api/reports/customer/{pid}/summary", headers=auth).content)
     assert "SHAP contributions" in t  # computed for the report from the same verified model
     assert client.get(f"/api/predictions/{pid}", headers=auth).json()["explanation"] is None  # ...but not stored
-    other = register_and_login(client, "pdfother@example.com")
-    assert client.get(f"/api/reports/customer/{pid}/summary", headers=other).status_code == 404
+    assert client.get(f"/api/reports/customer/{pid}/summary").status_code == 200

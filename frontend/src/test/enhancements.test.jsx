@@ -18,12 +18,7 @@ vi.mock("../services/api", async () => {
 });
 
 import App from "../App";
-import { AuthProvider } from "../context/AuthContext";
-import AuditLogs from "../pages/AuditLogs";
-import Settings from "../pages/Settings";
-import { tokenStore } from "../services/api";
 
-export const USER = { id: 1, email: "u@x.dev", full_name: "User One", role: "USER", created_at: "2026-11-18T06:00:00Z" };
 const INPUT = { LIMIT_BAL: 80000, SEX: 2, EDUCATION: 2, MARRIAGE: 1, AGE: 31, PAY_0: 2, PAY_2: 2, PAY_3: 0, PAY_4: 0, PAY_5: 0, PAY_6: -1,
   BILL_AMT1: 76500, BILL_AMT2: 74100, BILL_AMT3: 70250, BILL_AMT4: 52000, BILL_AMT5: 48900, BILL_AMT6: 10200,
   PAY_AMT1: 0, PAY_AMT2: 3000, PAY_AMT3: 2500, PAY_AMT4: 2000, PAY_AMT5: 1800, PAY_AMT6: 1500 };
@@ -40,9 +35,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   sessionStorage.clear();
   localStorage.clear();
-  tokenStore.set("tok");
   routes = {
-    "/auth/me": USER,
     "/predictions": { items: [A, B], total: 2, page: 1, page_size: 20 },
     "/predictions/7": A, "/predictions/8": B,
     "/predictions/compare": { customers: [{ ...A, reference_record: { index: 1, count: 1 } }, { ...B, reference_record: { index: 2, count: 3 } }],
@@ -57,7 +50,7 @@ beforeEach(() => {
   get.mockImplementation((url) => (url in routes ? Promise.resolve({ data: routes[url] }) : Promise.reject({ response: { status: 404, data: { detail: "Not found" } } })));
 });
 
-const renderAt = (path) => render(<MemoryRouter initialEntries={[path]}><AuthProvider><App /></AuthProvider></MemoryRouter>);
+const renderAt = (path) => render(<MemoryRouter initialEntries={[path]}><App /></MemoryRouter>);
 
 describe("customer comparison", () => {
   it("compares two ticked records using stored data and highlights differences", async () => {
@@ -67,7 +60,7 @@ describe("customer comparison", () => {
     await userEvent.click(screen.getByRole("button", { name: /Compare customers \(2 selected\)/ }));
     expect(await screen.findByText("4 compared fields differ", { exact: false })).toBeInTheDocument();
     expect(get).toHaveBeenCalledWith("/predictions/compare", { params: { ids: "7,8" } });
-    expect(post).not.toHaveBeenCalled(); // no new prediction
+    expect(post).not.toHaveBeenCalled();
     expect(screen.getByText("CUST-B (record 2 of 3)")).toBeInTheDocument();
     const ageRow = screen.getAllByText("Age").map((el) => el.closest("tr")).find(Boolean);
     expect(ageRow).toHaveAttribute("data-differs", "true");
@@ -85,7 +78,7 @@ describe("customer comparison", () => {
     const listA = screen.getByLabelText("Search customer A").closest("div").parentElement;
     await userEvent.click(await within(listA).findByText("CUST-A"));
     const listB = screen.getByLabelText("Search customer B").closest("div").parentElement;
-    expect(within(listB).queryByText("CUST-A")).not.toBeInTheDocument(); // can't pick the same record twice
+    expect(within(listB).queryByText("CUST-A")).not.toBeInTheDocument();
     await userEvent.click(await within(listB).findByText("CUST-B"));
     expect(await screen.findByText(/compared fields differ/)).toBeInTheDocument();
   });
@@ -163,7 +156,6 @@ describe("model integrity", () => {
       artifact_filename: "credit_default_best_model_final.pkl", artifact_checksum: "ef00ea536cab988eaaddd66de61179ed5b93941a20d71c21df8b89a40de4ee0b",
       sklearn_version: "1.8.0", threshold: 0.5, registered_at: "2026-11-18T06:00:00Z", last_verified_at: "2026-11-18T07:00:00Z",
       last_verification_status: "MISMATCH", active: false, predictions_made: 41 }] };
-    // /model/info is not in routes -> rejected like a 503
     renderAt("/model-insights");
     expect(await screen.findByTestId("integrity")).toHaveTextContent("MISMATCH");
     expect(screen.getByTestId("integrity")).toHaveTextContent("No (checksum mismatch)");
@@ -173,96 +165,16 @@ describe("model integrity", () => {
   });
 });
 
-const ADMIN = { ...USER, id: 9, email: "root@x.dev", full_name: "Root", role: "ADMIN" };
 const LOG = (id, type, created_at, extra = {}) => ({ id, activity_type: type, reference_id: "R-1", entity_type: "prediction", status: "SUCCESS",
-  metadata: { prediction_id: 3 }, created_at, user_id: 1, actor: "u@x.dev", ...extra });
-
-describe("roles", () => {
-  it("hides Administration from regular users and redirects them away from it", async () => {
-    renderAt("/administration");
-    expect(await screen.findByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
-    expect(screen.queryByRole("link", { name: "Administration" })).not.toBeInTheDocument();
-    expect(get).not.toHaveBeenCalledWith("/admin/users", expect.anything());
-  });
-
-  it("shows admins the Administration page with users and can deactivate an account", async () => {
-    routes["/auth/me"] = ADMIN;
-    routes["/admin/overview"] = { predictions: { current: { total: 5, default_rate: 0.4, predicted_default: 2, risk: { Low: 2, Medium: 1, High: 2 } }, previous: null },
-      trends: [], users: { total: 2, active: 2, admins: 1, with_predictions: 1 }, bulk_uploads: 1, model: { loaded: true, integrity_status: "VERIFIED" } };
-    routes["/admin/users"] = [{ ...ADMIN, is_active: true, prediction_count: 0, last_login_at: null },
-      { ...USER, is_active: true, prediction_count: 5, last_login_at: "2026-11-18T07:00:00Z" }];
-    patch.mockResolvedValueOnce({ data: { id: 1, is_active: false } });
-    renderAt("/administration");
-    expect(await screen.findByRole("heading", { level: 1, name: "Administration" })).toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Administration" })).toBeInTheDocument();
-    expect(await screen.findByText("Registered users")).toBeInTheDocument();
-    expect(screen.getByText(/integrity VERIFIED/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole("tab", { name: "Users" }));
-    expect(await screen.findByText("You")).toBeInTheDocument(); // cannot act on own account
-    await userEvent.click(screen.getByRole("button", { name: "Deactivate" }));
-    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Confirm" }));
-    await waitFor(() => expect(patch).toHaveBeenCalledWith("/admin/users/1/status", { is_active: false }));
-    expect(await screen.findByText("u@x.dev deactivated.")).toBeInTheDocument();
-  });
-});
-
-describe("audit logs", () => {
-  it("filters by status and shows event details", async () => {
-    routes["/audit-logs"] = { items: [LOG(5, "CUSTOMER_COMPARED", "2026-11-18T07:00:00Z")], total: 1 };
-    render(<MemoryRouter><AuthProvider><AuditLogs /></AuthProvider></MemoryRouter>);
-    await userEvent.click(await screen.findByRole("cell", { name: "Customer compared" }));
-    expect(screen.getByTestId("audit-detail")).toHaveTextContent('"prediction_id": 3');
-    await userEvent.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Close" }));
-    await userEvent.selectOptions(screen.getByLabelText("Status"), "FAILURE");
-    await waitFor(() => expect(get).toHaveBeenCalledWith("/audit-logs", { params: expect.objectContaining({ status: "FAILURE" }) }));
-  });
-});
+  metadata: { prediction_id: 3 }, created_at, user_id: 1, actor: "Workspace", ...extra });
 
 describe("notifications", () => {
-  it("keeps the seen-state separate for each account", async () => {
+  it("tracks seen-state in localStorage for the public workspace", async () => {
     routes["/audit-logs"] = { items: [LOG(5, "PREDICTION_CREATED", "2026-11-18T07:00:00Z", { metadata: { risk: "High", prediction_id: 3 } })], total: 1 };
-    localStorage.setItem("cs_notif_seen_42", "2099-01-01T00:00:00Z"); // another user has seen everything
     renderAt("/");
     const bell = await screen.findByLabelText("Notifications");
-    await waitFor(() => expect(within(bell).getByText("1")).toBeInTheDocument()); // still unread for user 1
+    await waitFor(() => expect(within(bell).getByText("1")).toBeInTheDocument());
     await userEvent.click(bell);
-    expect(localStorage.getItem("cs_notif_seen_1")).toBe("2026-11-18T07:00:00Z");
-    expect(localStorage.getItem("cs_notif_seen_42")).toBe("2099-01-01T00:00:00Z");
-  });
-});
-
-describe("health panel", () => {
-  const comps = (over = {}) => ({ backend_api: { status: "AVAILABLE" }, database: { status: "CONNECTED" }, ml_model: { status: "LOADED" },
-    model_artifact: { status: "AVAILABLE" }, artifact_integrity: { status: "VERIFIED" },
-    prediction_service: { status: "OPERATIONAL", message: "Test inference on a fixed synthetic customer succeeded.", test_probability: 0.2, latency_ms: 12 }, ...over });
-  const row = (name) => screen.getByTestId("health-panel").querySelector(`[data-component="${name}"]`);
-
-  beforeEach(() => {
-    routes["/settings"] = { app: { name: "CreditShield AI", version: "1.0.0", about: "x" }, risk_bands: { low_max: 0.3, medium_max: 0.6 },
-      threshold: { saved: 0.5, active: 0.5, override: null }, user: USER };
-  });
-
-  it("shows each component's own status, including a partial failure", async () => {
-    routes["/health"] = { components: comps({ database: { status: "DISCONNECTED", message: "Cannot connect to PostgreSQL." } }) };
-    routes["/system/health"] = { active_model_version: "Random Forest + SMOTENC v1.0.0", thresholds: { saved: 0.5, active_for_you: 0.5 },
-      your_predictions: { total: 41, last_prediction_at: "2026-11-18T07:00:00Z" }, last_model_verification: "2026-11-18T07:00:00Z",
-      last_verification_status: "VERIFIED", migration_revision: "b7c1e2d4a9f0" };
-    render(<MemoryRouter><AuthProvider><Settings /></AuthProvider></MemoryRouter>);
-    await screen.findByTestId("health-panel");
-    expect(row("Backend API")).toHaveTextContent("Available");
-    expect(row("PostgreSQL")).toHaveTextContent("Disconnected");
-    expect(row("ML model")).toHaveTextContent("Loaded");
-    expect(row("Prediction service")).toHaveTextContent("Operational");
-    expect(screen.getByText("41 (yours)")).toBeInTheDocument();
-    expect(screen.getByText("Not monitored by this application")).toBeInTheDocument();
-  });
-
-  it("reports the API as unavailable instead of showing stale OK values", async () => {
-    // /health missing from routes -> request rejected
-    render(<MemoryRouter><AuthProvider><Settings /></AuthProvider></MemoryRouter>);
-    await screen.findByTestId("health-panel");
-    expect(row("Backend API")).toHaveTextContent("Unavailable");
-    expect(row("PostgreSQL")).toHaveTextContent("Unknown");
-    expect(row("Artifact integrity")).toHaveTextContent("Unknown");
+    expect(localStorage.getItem("np_notif_seen")).toBe("2026-11-18T07:00:00Z");
   });
 });

@@ -42,7 +42,7 @@ def set_outcome(db: Session, p: Prediction, user_id: int, outcome: str, note: st
     return o
 
 
-def summary(db: Session, user_id: int, start=None, end=None, tz: str = DEFAULT_TZ) -> dict:
+def summary(db: Session, user_id: int | None = None, start=None, end=None, tz: str = DEFAULT_TZ) -> dict:
     """Accuracy uses ONLY verified records (DEFAULTED/PAID). Pending records are counted but excluded."""
     status = func.coalesce(PredictionOutcome.outcome, "PENDING")
     defaulted = status == "DEFAULTED"

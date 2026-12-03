@@ -63,17 +63,37 @@ export function displayValue(key, value) {
   return Number.isInteger(value) ? String(value) : Number(value).toFixed(2);
 }
 
-export const EMPTY_FORM = {
+// Illustrative sample profile shown when Risk Assessment first opens.
+// These values are for demonstration only, not a real customer record or financial advice.
+export const SAMPLE_FORM = {
   customer_reference: "",
-  LIMIT_BAL: "",
-  SEX: "",
-  EDUCATION: "",
-  MARRIAGE: "",
-  AGE: "",
-  ...Object.fromEntries(PAY_STATUS_KEYS.map((k) => [k, ""])),
-  ...Object.fromEntries(BILL_KEYS.map((k) => [k, ""])),
-  ...Object.fromEntries(PAY_AMT_KEYS.map((k) => [k, ""])),
+  LIMIT_BAL: "200000",
+  SEX: "2",
+  EDUCATION: "2",
+  MARRIAGE: "1",
+  AGE: "35",
+  PAY_0: "0",
+  PAY_2: "0",
+  PAY_3: "-1",
+  PAY_4: "0",
+  PAY_5: "0",
+  PAY_6: "-1",
+  BILL_AMT1: "50000",
+  BILL_AMT2: "48000",
+  BILL_AMT3: "46000",
+  BILL_AMT4: "44000",
+  BILL_AMT5: "42000",
+  BILL_AMT6: "40000",
+  PAY_AMT1: "5000",
+  PAY_AMT2: "5000",
+  PAY_AMT3: "6000",
+  PAY_AMT4: "5000",
+  PAY_AMT5: "5000",
+  PAY_AMT6: "7000",
 };
+
+// Kept as an alias for any other frontend code that imports EMPTY_FORM.
+export const EMPTY_FORM = SAMPLE_FORM;
 
 /** Client-side validation mirroring the backend rules. Returns {field: message}. */
 export function validateCustomer(form) {

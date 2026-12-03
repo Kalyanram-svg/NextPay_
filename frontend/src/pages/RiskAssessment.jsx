@@ -6,7 +6,7 @@ import RiskSuggestions from "../components/RiskSuggestions";
 import { Alert, Button, Card, CardHeader, EmptyState, Field, Input, PageHeader, Select } from "../components/ui";
 import api, { errorMessage } from "../services/api";
 import {
-  BILL_KEYS, EDUCATION_OPTIONS, EMPTY_FORM, FIELD_HELP, MARRIAGE_OPTIONS, MONTHS, PAY_AMT_KEYS, PAY_STATUS_KEYS,
+  BILL_KEYS, EDUCATION_OPTIONS, SAMPLE_FORM, FIELD_HELP, MARRIAGE_OPTIONS, MONTHS, PAY_AMT_KEYS, PAY_STATUS_KEYS,
   PAY_STATUS_OPTIONS, SEX_OPTIONS, toPayload, validateCustomer,
 } from "../utils/fields";
 
@@ -20,7 +20,7 @@ function Section({ title, subtitle, children }) {
 }
 
 export default function RiskAssessment() {
-  const [form, setForm] = useState(EMPTY_FORM);
+  const [form, setForm] = useState(() => ({ ...SAMPLE_FORM }));
   const [errors, setErrors] = useState({});
   const [result, setResult] = useState(null);
   const [apiError, setApiError] = useState("");
@@ -63,7 +63,7 @@ export default function RiskAssessment() {
   };
 
   const reset = () => {
-    setForm(EMPTY_FORM);
+    setForm({ ...SAMPLE_FORM });
     setErrors({});
     setResult(null);
     setApiError("");
@@ -75,6 +75,10 @@ export default function RiskAssessment() {
         title="Risk Assessment"
         description="Enter a customer's credit profile. The saved Random Forest pipeline estimates the probability of default next month; amounts are in NT$, following the original dataset."
       />
+      <div className="mb-5 rounded-xl border border-sky-200 bg-sky-50 px-4 py-3 text-sm text-sky-950 dark:border-sky-900 dark:bg-sky-950/40 dark:text-sky-100">
+        <p className="font-semibold">Sample values are pre-filled</p>
+        <p className="mt-1">These illustrative values help you try the Risk Assessment form. They are not real customer data. You can edit any field before selecting Predict default. Reset restores these sample values.</p>
+      </div>
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_400px]">
         <form onSubmit={submit} className="space-y-5" noValidate aria-label="Customer financial information">
           {apiError && <Alert onClose={() => setApiError("")}>{apiError}</Alert>}

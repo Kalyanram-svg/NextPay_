@@ -44,7 +44,7 @@ def test_test_inference_writes_nothing(client):
 
 
 def test_database_down_is_reported_independently(client):
-    broken = sessionmaker(bind=create_engine("postgresql+psycopg://nobody:x@127.0.0.1:1/none", pool_pre_ping=False))
+    broken = sessionmaker(bind=create_engine("postgresql+psycopg://nobody:x@127.0.0.1:1/none?connect_timeout=1", pool_pre_ping=False))
 
     def broken_db():
         db = broken()
@@ -92,14 +92,10 @@ def test_integrity_failure_shown(client, settings, restore):  # noqa: F811
     assert r["components"]["artifact_integrity"]["detail"] == "MISMATCH" and r["status"] == "degraded"
 
 
-def test_system_health_details_and_permissions(client, auth, admin):  # noqa: F811
-    assert client.get("/api/system/health").status_code == 401
+def test_system_health_details_public(client, auth):  # noqa: F811
     make_prediction(client, auth, "H-1")
-    u = client.get("/api/system/health", headers=auth).json()
+    u = client.get("/api/system/health").json()
     assert u["active_model_version"] == "Random Forest + SMOTENC v1.0.0"
     assert u["thresholds"] == {"saved": 0.5, "active_for_you": 0.5}
     assert u["your_predictions"]["total"] == 1 and u["your_predictions"]["last_prediction_at"]
     assert u["last_model_verification"] and u["last_verification_status"] == "VERIFIED"
-    assert "all_predictions" not in u
-    a = client.get("/api/system/health", headers=admin).json()
-    assert a["your_predictions"]["total"] == 0 and a["all_predictions"]["total"] == 1

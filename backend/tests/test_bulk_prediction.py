@@ -60,11 +60,8 @@ def test_bulk_file_level_errors(client, auth):
     assert upload(client, auth, b"x" * (6 * 1024 * 1024)).status_code == 413
 
 
-def test_bulk_isolation_and_history(client, auth):
-    from tests.conftest import register_and_login
+def test_bulk_shared_workspace_history(client, auth):
     b = upload(client, auth, make_csv([GOOD])).json()
-    other = register_and_login(client, "eve@example.com")
-    assert client.get(f"/api/bulk-uploads/{b['id']}", headers=other).status_code == 404
-    assert client.get(f"/api/bulk-uploads/{b['id']}/errors.csv", headers=other).status_code == 404
-    assert client.get("/api/bulk-uploads", headers=other).json() == []
-    assert len(client.get("/api/bulk-uploads", headers=auth).json()) == 1
+    assert client.get(f"/api/bulk-uploads/{b['id']}").status_code == 200
+    assert client.get(f"/api/bulk-uploads/{b['id']}/errors.csv").status_code == 200
+    assert len(client.get("/api/bulk-uploads").json()) == 1

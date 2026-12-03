@@ -1,5 +1,5 @@
+import ipaddress
 import secrets
-from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, status
 from sqlalchemy import select
@@ -13,13 +13,14 @@ from app.models import User
 from app.schemas import LoginRequest, PasswordChange, RegisterRequest, TokenResponse, UserOut
 from app.security import create_access_token, hash_password, verify_password
 from app.services.audit_service import log_activity
-from app.services.rate_limit_service import enforce_rate_limits
 
 router = APIRouter(prefix="/api/auth", tags=["auth"])
 
 
 @router.post("/register", response_model=UserOut, status_code=status.HTTP_201_CREATED)
 def register(body: RegisterRequest, db: Session = Depends(get_db)):
+    if not get_settings().PUBLIC_REGISTRATION_ENABLED:
+        raise HTTPException(status_code=404, detail="Public registration is disabled.")
     email = body.email.lower()
     if db.scalar(select(User).where(User.email == email)):
         raise HTTPException(status_code=409, detail="An account with this email already exists.")
@@ -44,43 +45,56 @@ def login(body: LoginRequest, db: Session = Depends(get_db)):
 
 @router.post("/demo-session", response_model=TokenResponse)
 def create_demo_session(request: Request, db: Session = Depends(get_db)):
-    """Create a fresh, isolated USER workspace for one browser session."""
+    """Disabled in public workspace mode (kept gated behind DEMO_MODE_ENABLED=true)."""
     settings = get_settings()
     if not settings.DEMO_MODE_ENABLED:
         raise HTTPException(status_code=404, detail="Demo mode is disabled.")
-    enforce_rate_limits(request, [
-        ("ip", "demo", 60, settings.DEMO_SESSION_PER_IP_PER_MINUTE),
-        ("ip", "demo", 3600, settings.DEMO_SESSION_PER_IP_PER_HOUR),
-    ], db=db)
 
-    # Every call creates a new unpredictable identity; neither configured nor legacy demo
-    # accounts are consulted or reused.
-    user = None
-    for _ in range(3):
-        visitor_id = secrets.token_hex(32)
-        user = User(
-            email=f"visitor-{visitor_id}@demo.nextpay.invalid",
-            full_name=f"Demo Visitor {visitor_id[:8]}",
-            password_hash=hash_password(secrets.token_urlsafe(48)),
-            settings={},
-            role="USER",
-            is_active=True,
-            is_demo=True,
-            last_activity_at=datetime.now(timezone.utc),
-        )
-        db.add(user)
-        try:
-            db.commit()
-            db.refresh(user)
-            break
-        except IntegrityError:
-            db.rollback()
-            user = None
-    if user is None:
-        raise HTTPException(status_code=503, detail="Unable to create an isolated demo workspace.")
+    client_host = request.client.host if request.client else ""
+    is_loopback = False
+    try:
+        is_loopback = ipaddress.ip_address(client_host).is_loopback
+    except ValueError:
+        is_loopback = bool(settings.DEMO_MODE_ALLOW_TEST_CLIENTS and client_host == "testclient")
+    if not is_loopback:
+        raise HTTPException(status_code=404, detail="Demo mode is available only on this computer.")
+
+    configured_email = (settings.DEMO_USER_EMAIL or "").strip().lower()
+    default_email = "nextpay-demo@local.invalid"
+
+    if configured_email:
+        user = db.scalar(select(User).where(User.email == configured_email))
+        if user is None:
+            raise HTTPException(
+                status_code=503,
+                detail="The configured DEMO_USER_EMAIL does not exist.",
+            )
+    else:
+        user = db.scalar(select(User).where(User.email == default_email))
+        if user is None:
+            user = User(
+                email=default_email,
+                full_name="NextPay Demo User",
+                password_hash=hash_password(secrets.token_urlsafe(48)),
+                settings={},
+                role="USER",
+                is_active=True,
+            )
+            db.add(user)
+            try:
+                db.commit()
+                db.refresh(user)
+            except IntegrityError:
+                db.rollback()
+                user = db.scalar(select(User).where(User.email == default_email))
+                if user is None:
+                    raise HTTPException(status_code=503, detail="Unable to initialize the local demo account.")
+
+    if user.role != "USER" or not user.is_active:
+        raise HTTPException(status_code=403, detail="The configured demo account must be an active USER account.")
 
     token, expires_in = create_access_token(user.id)
-    log_activity(db, user.id, "DEMO_SESSION_STARTED", user.id, {"mode": "isolated_demo"})
+    log_activity(db, user.id, "DEMO_SESSION_STARTED", user.id, {"mode": "local_demo"})
     return TokenResponse(access_token=token, expires_in=expires_in)
 
 
@@ -91,7 +105,6 @@ def me(user: User = Depends(get_current_user)):
 
 @router.post("/logout", status_code=204)
 def logout(user: User = Depends(get_current_user), db: Session = Depends(get_db)):
-    # JWTs are stateless: the client discards the token. We record the event.
     log_activity(db, user.id, "LOGOUT")
 
 

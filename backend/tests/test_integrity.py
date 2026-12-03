@@ -122,6 +122,6 @@ def test_new_artifact_cannot_reuse_a_version_label(settings):
         assert db.scalar(select(ModelVersion).where(ModelVersion.artifact_checksum == "f" * 64)) is None
 
 
-def test_version_history_requires_login(client):
-    assert client.get("/api/model/versions").status_code == 401
-    assert client.get("/api/model/integrity").status_code == 401
+def test_version_history_is_public(client):
+    assert client.get("/api/model/versions").status_code == 200
+    assert client.get("/api/model/integrity").status_code == 200

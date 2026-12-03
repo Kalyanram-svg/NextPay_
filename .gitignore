@@ -29,3 +29,6 @@ e2e/downloads/
 /backend/pytest-output-full.txt
 /backend/pytest-output.txt
 /backend/pytest-targeted.txt
+
+!.env.production.example
+!**/.env.production.example

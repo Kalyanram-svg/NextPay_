@@ -21,7 +21,7 @@ from app.services.audit_service import log_activity
 
 
 def _to_dispute_out(d: CustomerDataDispute) -> DisputeOut:
-    reviewer_email = d.reviewer.email if d.reviewer else None
+    reviewer_email = None
     reviewer_name = d.reviewer.full_name if d.reviewer else None
     return DisputeOut(
         id=d.id,
@@ -56,8 +56,6 @@ def create_dispute(db: Session, user: User, payload: DisputeCreate) -> DisputeOu
 
     if payload.prediction_id:
         pred_q = select(Prediction).where(Prediction.id == payload.prediction_id)
-        if user.role != "ADMIN":
-            pred_q = pred_q.where(Prediction.user_id == user.id)
         prediction = db.scalar(pred_q)
         if not prediction:
             raise HTTPException(
@@ -70,10 +68,12 @@ def create_dispute(db: Session, user: User, payload: DisputeCreate) -> DisputeOu
                 detail=f"Customer reference '{ref}' does not match prediction {payload.prediction_id}.",
             )
     else:
-        pred_q = select(Prediction).where(Prediction.customer_reference == ref)
-        if user.role != "ADMIN":
-            pred_q = pred_q.where(Prediction.user_id == user.id)
-        pred_q = pred_q.order_by(Prediction.created_at.desc(), Prediction.id.desc()).limit(1)
+        pred_q = (
+            select(Prediction)
+            .where(Prediction.customer_reference == ref)
+            .order_by(Prediction.created_at.desc(), Prediction.id.desc())
+            .limit(1)
+        )
         prediction = db.scalar(pred_q)
         if not prediction:
             raise HTTPException(
@@ -137,12 +137,8 @@ def list_disputes(
     page: int = 1,
     page_size: int = 25,
 ) -> tuple[list[DisputeOut], int]:
-    """Retrieve dispute records with filtering and pagination.
-    Users see their own disputes; administrators can review all disputes.
-    """
+    """Retrieve dispute records with filtering and pagination across the shared workspace."""
     q = select(CustomerDataDispute)
-    if user.role != "ADMIN":
-        q = q.where(CustomerDataDispute.user_id == user.id)
 
     if customer_reference:
         q = q.where(CustomerDataDispute.customer_reference == customer_reference.strip())
@@ -189,9 +185,9 @@ def list_disputes(
 
 
 def get_dispute(db: Session, user: User, dispute_id: int) -> DisputeOut:
-    """Retrieve an individual dispute with ownership check."""
+    """Retrieve an individual dispute."""
     dispute = db.get(CustomerDataDispute, dispute_id)
-    if not dispute or (user.role != "ADMIN" and dispute.user_id != user.id):
+    if not dispute:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dispute not found.")
     return _to_dispute_out(dispute)
 
@@ -204,7 +200,7 @@ def update_dispute(
 ) -> DisputeOut:
     """Update dispute resolution status, review notes, and optional verified correction value."""
     dispute = db.get(CustomerDataDispute, dispute_id)
-    if not dispute or (user.role != "ADMIN" and dispute.user_id != user.id):
+    if not dispute:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Dispute not found.")
 
     old_status = dispute.status
@@ -261,12 +257,10 @@ def update_dispute(
 
 
 def get_dispute_summary(db: Session, user: User) -> DisputeSummary:
-    """Aggregate dispute metrics across all records accessible to the current user."""
+    """Aggregate dispute metrics across the shared workspace."""
     base_q = select(CustomerDataDispute.status, func.count(CustomerDataDispute.id)).group_by(
         CustomerDataDispute.status
     )
-    if user.role != "ADMIN":
-        base_q = base_q.where(CustomerDataDispute.user_id == user.id)
 
     counts = dict(db.execute(base_q).all())
     received = counts.get("Received", 0)
@@ -292,8 +286,6 @@ def get_customer_disputes(
     """Retrieve chronological dispute history and summary for a customer profile."""
     ref = customer_reference.strip()
     q = select(CustomerDataDispute).where(CustomerDataDispute.customer_reference == ref)
-    if user.role != "ADMIN":
-        q = q.where(CustomerDataDispute.user_id == user.id)
     q = q.order_by(CustomerDataDispute.created_at.desc(), CustomerDataDispute.id.desc())
 
     rows = db.scalars(q).all()

@@ -39,13 +39,11 @@ def test_compare_missing_record_is_404(client, auth):
     assert client.get("/api/predictions/compare", headers=auth, params={"ids": f"{a['id']},999999"}).status_code == 404
 
 
-def test_compare_enforces_ownership(client, auth):
-    mine = make_prediction(client, auth, "MINE")
-    other = register_and_login(client, "intruder@example.com")
-    theirs = make_prediction(client, other, "THEIRS")
-    assert client.get("/api/predictions/compare", headers=auth, params={"ids": f"{mine['id']},{theirs['id']}"}).status_code == 404
-    assert client.get("/api/predictions/compare", headers=other, params={"ids": f"{mine['id']},{theirs['id']}"}).status_code == 404
-    assert client.get("/api/predictions/compare", params={"ids": "1,2"}).status_code == 401
+def test_compare_works_across_public_workspace(client):
+    mine = make_prediction(client, {}, "MINE")
+    theirs = make_prediction(client, {}, "THEIRS")
+    r = client.get("/api/predictions/compare", params={"ids": f"{mine['id']},{theirs['id']}"})
+    assert r.status_code == 200
 
 
 def test_compare_is_audited_without_financial_data(client, auth):

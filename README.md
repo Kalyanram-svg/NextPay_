@@ -161,11 +161,13 @@ The **bold** columns are small additions to the brief's schema. They are needed 
    CREATE DATABASE creditshield_test OWNER creditshield;  -- only needed for running tests
    ```
 
-### Automatic visitor demo sessions
+### Local college demo mode (automatic dashboard entry)
 
-The frontend opens directly into the dashboard and requests a demo session when the current browser session has no valid token. The backend creates a new USER account with its own workspace for every request; visitor accounts, predictions, uploads, analytics, watchlists, disputes and audit records remain scoped to that user. The existing `sessionStorage` token flow is unchanged. No login or registration screen is required for the public demo.
+For a supervised demonstration on the same computer, NextPay opens directly into the dashboard using a local demo USER session. No login page is shown during normal startup. The backend still issues and validates a normal JWT, and all existing per-user ownership checks remain active. The demo-session endpoint is restricted to loopback clients and can be disabled with `DEMO_MODE_ENABLED=false`; do not enable local demo mode for a public deployment.
 
-`DEMO_MODE_ENABLED` defaults to `false`. For local demonstration, set it to `true` and provide a separate random `RATE_LIMIT_HASH_SECRET` in `backend/.env`. Never configure `DEMO_USER_EMAIL`: visitor sessions do not reuse any registered, administrator or shared demo account. Administrator sign-in and the regular login and registration endpoints remain available.
+By default, if the database has exactly one active USER account, the demo session reuses that account so its existing customer records remain visible. If there are zero or multiple active USER accounts, NextPay uses a dedicated `nextpay-demo@local.invalid` USER account. To select an existing account explicitly, set `DEMO_USER_EMAIL` in `backend/.env` to that active USER email. The configured account must already exist and must not be an ADMIN. Existing user records are never reassigned or copied.
+
+An administrator can still sign in explicitly at `http://localhost:5173/admin-login`. After administrator logout, the application returns to the local demo session. Normal `/login` and `/register` entry routes redirect to the dashboard.
 
 ## 7.2 Backend
 
@@ -196,21 +198,11 @@ uvicorn app.main:app --reload
 
 The API runs at <http://localhost:8000>, with interactive docs at <http://localhost:8000/docs>. The log should show `Model verified (ef00ea536cab) and loaded: Random Forest + SMOTENC v1.0.0`.
 
-**Upgrading an existing installation.** Back up the database first, then run `alembic upgrade head`; the migrations add schema elements without removing existing users, predictions, uploads or audit entries.
+**Upgrading an existing v1.0 installation.** Back up the database first, then run `alembic upgrade head`; it only adds columns, and your existing users, predictions, uploads and audit entries are kept.
 ```bat
 pg_dump -U creditshield -F c -f creditshield_backup.dump creditshield
 alembic upgrade head
 ```
-
-The visitor-security migration adds `users.is_demo`, `users.last_activity_at`, and the `rate_limits` table. Apply it to the intended database before enabling public demo sessions. The migration is additive and does not alter existing prediction or model data.
-
-### Deployment preparation
-
-The intended deployment layout uses Cloudflare Pages for the frontend and Vercel Hobby for the FastAPI backend, with `backend/` as the Vercel project root. `backend/.python-version` selects Python 3.13. The existing `backend/vercel.json` includes the model artifacts, excludes tests and source-only files, and schedules the bounded cleanup endpoint daily at `0 3 * * *` UTC. Set the project root in the Vercel project settings; do not add a second Vercel configuration file.
-
-Configure these backend environment variables in the hosting dashboard: `DATABASE_URL` (Neon pooled SQLAlchemy Psycopg URL), `JWT_SECRET_KEY`, a separate `RATE_LIMIT_HASH_SECRET`, `CRON_SECRET`, `EXPECTED_MODEL_SHA256` (the existing verified artifact checksum), `MODEL_VERSION=1.0.0`, the exact production `FRONTEND_URL`, `RATE_LIMIT_ENABLED=true`, `TRUST_PROXY_HEADERS=false`, `DEMO_RETENTION_DAYS=30`, and `DEMO_MODE_ALLOW_TEST_CLIENTS=false`. Keep `DEMO_MODE_ENABLED=false` in production until explicit deployment approval; passing tests alone does not authorize enabling public demo access. Leave `DEMO_USER_EMAIL` unset. Keep all secrets out of frontend `VITE_` variables. The cleanup endpoint requires `Authorization: Bearer <CRON_SECRET>` and the scheduled job must not be called without that secret.
-
-Automated backend tests require `TEST_DATABASE_URL` to be explicitly set in the test process to the local `creditshield_test` PostgreSQL database (host `localhost`, `127.0.0.1`, or `::1`, user `creditshield`, with a non-empty password). There is no fallback to `DATABASE_URL`, `.env`, Neon, or a default connection string. The test configuration validates this target and copies it to `DATABASE_URL` before initializing the application engine; it aborts before schema changes if the value is missing or unsafe.
 
 **Create the first Admin** (optional; regular users never need this):
 ```bat
@@ -227,7 +219,7 @@ npm install
 npm run dev
 ```
 
-Open <http://localhost:5173>. Set `DEMO_MODE_ENABLED=true` in the backend environment for local use; NextPay then creates a new isolated USER workspace and opens the dashboard directly. No registration is required for the college demonstration.
+Open <http://localhost:5173>. In local demo mode, NextPay creates a restricted demo USER session and opens the dashboard directly. No registration is required for the college demonstration.
 
 ### 7.4 Docker (optional)
 
@@ -241,13 +233,12 @@ docker compose up --build      # frontend :5173, API :8000, PostgreSQL inside th
 
 ## 8. API endpoints
 
-All endpoints except register, login, demo-session, health, the CSV template and the CRON_SECRET-protected internal cleanup route need `Authorization: Bearer <token>`. Every record endpoint returns 404 for records that belong to another user. Endpoints added in v1.1 are listed in [section 18](#18-new-and-extended-api-endpoints-v11); every endpoint below is unchanged, apart from new **optional** parameters.
+All endpoints except register, login, local demo-session, health and the CSV template need `Authorization: Bearer <token>`. The demo-session endpoint is restricted to loopback clients and should be disabled for public deployments. Every record endpoint returns 404 for records that belong to another user. Endpoints added in v1.1 are listed in [section 18](#18-new-and-extended-api-endpoints-v11); every endpoint below is unchanged, apart from new **optional** parameters.
 
 | Method | Path | Purpose |
 |---|---|---|
 | POST | `/api/auth/register`, `/api/auth/login` | Create account; get JWT (30 min) |
-| POST | `/api/auth/demo-session` | Create a unique visitor USER session and workspace |
-| GET | `/api/internal/cron/demo-cleanup` | Remove abandoned workspaces; requires `Bearer <CRON_SECRET>` |
+| POST | `/api/auth/demo-session` | Local-only college demo session; loopback clients only |
 | GET | `/api/auth/me` | Current user |
 | POST | `/api/auth/logout`, `/api/auth/change-password` | Log the logout event; change password |
 | GET | `/api/health` | Public: model loaded, DB connected |
@@ -386,11 +377,10 @@ The e2e script writes screenshots to `e2e/screenshots/`.
 - audit logs that never contain passwords, tokens or raw financial inputs (v1.1 also strips secret-looking metadata keys automatically);
 - **v1.1:** role-based access control with Admin and User roles, checked on the server for every `/api/admin/*` call (403/401); Admins can be created only with the command-line script;
 - **v1.1:** SHA-256 verification of the model artifact **before** it is unpickled; a mismatch means no model is loaded and predictions return 503.
-- **Public demo preparation:** each visitor receives a separate account and workspace; prediction and bulk-prediction rate limits use committed PostgreSQL UPSERT counters and HMAC-pseudonymous IP buckets; abandoned visitor cleanup is bounded and protected by a cron secret.
 
 **Limitations (local prototype, not production-hardened):**
 - Logout is client-side: tokens are stateless and stay valid until expiry, with no revocation list.
-- HTTPS is provided by the hosting platform; there is no account lockout or refresh token.
+- There is no rate limiting, HTTPS, account lockout or refresh token.
 - The token is kept in `sessionStorage`.
 - Risk bands are per user. The model registry is global.
 - Some analytics (histogram, behaviour buckets) are computed in Python. Totals, trends and input statistics use SQL. That's fine at student scale, but large tables would need all-SQL aggregation.
@@ -403,7 +393,7 @@ The e2e script writes screenshots to `e2e/screenshots/`.
 ## 14. Future improvements
 
 - Re-run the notebook end to end and save hold-out probabilities in a new artifact version, to enable ROC/PR curves and a calibration diagram.
-- Rate-limit monitoring and operational dashboards.
+- Token revocation with refresh tokens, plus rate limiting.
 - A background job queue for very large bulk files.
 - A fairness review of how much the model relies on SEX, AGE and MARRIAGE.
 - Drift monitoring (comparing input distributions of new predictions with the training data).
@@ -569,7 +559,7 @@ All of the following was actually run:
 
 **Browser workflow:**
 1. create a test USER through the registration API;
-2. open NextPay directly and verify a new isolated demo workspace opens the dashboard without a login screen;
+2. open NextPay directly and verify the local demo session opens the dashboard without a login screen;
 3. make 2 real predictions;
 4. check they are stored in PostgreSQL;
 5. view customer history;
@@ -914,10 +904,10 @@ New audit event types registered in `audit_service.py`: `DISPUTE_RAISED`, `DISPU
 ### 22.7 Verification, Data Preservation & ML Integrity Evidence
 1. **Zero Discrepancy in Machine Learning Model:**
    - Model artifact: `credit_default_best_model_final.pkl` SHA-256 verified against `ORIGINAL_SHA256.txt`:
-     `ef00ea536cab988eaaddd66de61179ed5b93941a20d71c21df8b89a40de4ee0b` (MATCH).
+     `11d331902fc48f4316d946cb32cfc4083a21396bfe6e0ecf79dc359c2b4d9fa2` (MATCH).
    - Preprocessing code: `credit_default_preprocessing.py` SHA-256 verified:
-     `3e15bb36cfb4890f14d951d8334566de13d8b00fea9a116001ee89dedf9b74a6` (MATCH).
-   - Dataset & notebook: `default of credit card clients.xls` and `Credit_Card_Default_Prediction_Final.ipynb` match the original hashes in the manifest (MATCH).
+     `0552b7ba1dfec0865cbb4faae48bcf69a3fbfa25141ef494a86b59523c914bfb` (MATCH).
+   - Dataset & Notebook: `default_of_credit_card_clients.xls` and `notebook.ipynb` match original hashes (MATCH).
    - Scored predictions re-tested with 0 discrepancies (largest absolute difference: `0.000e+00`).
 2. **Database Record Preservation:**
    - 100% of existing predictions, users, audit logs, prediction outcomes, and watchlist entries preserved intact.

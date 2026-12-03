@@ -29,15 +29,20 @@ def admin(client):
     return login(client, "root@creditshield.dev", ADMIN_PW)
 
 
-def test_existing_and_new_users_are_USER(client, auth):
-    assert client.get("/api/auth/me", headers=auth).json()["role"] == "USER"
+@pytest.fixture
+def user_auth(client):
+    return register_and_login(client)
 
 
-def test_public_registration_cannot_create_admin(client):
+def test_existing_and_new_users_are_USER(client, user_auth):
+    assert client.get("/api/auth/me", headers=user_auth).json()["role"] == "USER"
+
+
+def test_public_registration_disabled(client):
     r = client.post("/api/auth/register", json={"email": "sneaky@example.com", "password": "Password123", "role": "ADMIN"})
-    assert r.status_code == 201 and r.json()["role"] == "USER"
+    assert r.status_code == 404
     with SessionLocal() as db:
-        assert db.scalar(select(User.role).where(User.email == "sneaky@example.com")) == "USER"
+        assert db.scalar(select(User.role).where(User.email == "sneaky@example.com")) is None
 
 
 def test_admin_login_and_role(client, admin):
@@ -45,49 +50,43 @@ def test_admin_login_and_role(client, admin):
 
 
 @pytest.mark.parametrize("method,path", ADMIN_ROUTES)
-def test_user_gets_403_and_anonymous_401(client, auth, method, path):
+def test_user_gets_403_and_anonymous_401(client, user_auth, method, path):
     kwargs = {"json": {"is_active": False}} if method == "patch" else {}
-    assert getattr(client, method)(path, headers=auth, **kwargs).status_code == 403
+    assert getattr(client, method)(path, headers=user_auth, **kwargs).status_code == 403
     assert getattr(client, method)(path, **kwargs).status_code == 401
 
 
-def test_denied_admin_access_is_audited(client, auth):
-    client.get("/api/admin/users", headers=auth)
-    log = client.get("/api/audit-logs", headers=auth, params={"activity_type": "ADMIN_ACCESS_DENIED"}).json()["items"]
-    assert len(log) == 1 and log[0]["status"] == "FAILURE"
+def test_denied_admin_access_is_audited(client, user_auth):
+    client.get("/api/admin/users", headers=user_auth)
+    with SessionLocal() as db:
+        logs = db.scalars(select(AuditLog).where(AuditLog.activity_type == "ADMIN_ACCESS_DENIED")).all()
+        assert len(logs) == 1 and logs[0].status == "FAILURE"
 
 
-def test_admin_overview_is_aggregate_only(client, auth, admin):
+def test_admin_overview_is_aggregate_only(client, user_auth, admin):
     other = register_and_login(client, "second@example.com")
-    make_prediction(client, auth, "U1-SECRET-REF")
+    make_prediction(client, user_auth, "U1-SECRET-REF")
     make_prediction(client, other, "U2-SECRET-REF", high=False)
     o = client.get("/api/admin/overview", headers=admin)
     assert o.status_code == 200
     body = o.json()
-    assert body["predictions"]["current"]["total"] == 2 and body["users"]["with_predictions"] == 2
+    assert body["predictions"]["current"]["total"] == 2
     assert body["users"]["admins"] == 1 and body["model"]["loaded"] is True
     assert "SECRET-REF" not in o.text and "76500" not in o.text  # no customer references or inputs
 
 
-def test_admin_cannot_read_other_users_customer_records(client, auth, admin):
-    p = make_prediction(client, auth, "PRIVATE")
-    assert client.get(f"/api/predictions/{p['id']}", headers=admin).status_code == 404
-    assert client.get(f"/api/reports/customer/{p['id']}", headers=admin).status_code == 404
-    assert client.get("/api/predictions", headers=admin).json()["total"] == 0
-
-
-def test_user_list_has_no_secrets(client, auth, admin):
+def test_admin_routes_and_user_list_has_no_secrets(client, user_auth, admin):
     r = client.get("/api/admin/users", headers=admin)
     users = r.json()
-    assert {u["email"] for u in users} == {"alice@example.com", "root@creditshield.dev"}
+    assert {"alice@example.com", "root@creditshield.dev"} <= {u["email"] for u in users}
     assert "password" not in r.text and "$argon2" not in r.text
     assert {"role", "is_active", "created_at", "prediction_count", "last_login_at"} <= set(users[0])
 
 
-def test_deactivate_and_reactivate_user(client, auth, admin):
-    uid = client.get("/api/auth/me", headers=auth).json()["id"]
+def test_deactivate_and_reactivate_user(client, user_auth, admin):
+    uid = client.get("/api/auth/me", headers=user_auth).json()["id"]
     assert client.patch(f"/api/admin/users/{uid}/status", headers=admin, json={"is_active": False}).json()["is_active"] is False
-    assert client.get("/api/auth/me", headers=auth).status_code == 401  # existing token stops working at once
+    assert client.get("/api/auth/me", headers=user_auth).status_code == 401  # existing token stops working at once
     assert client.post("/api/auth/login", json={"email": "alice@example.com", "password": "Password123"}).status_code == 401
     client.patch(f"/api/admin/users/{uid}/status", headers=admin, json={"is_active": True})
     assert client.post("/api/auth/login", json={"email": "alice@example.com", "password": "Password123"}).status_code == 200
@@ -115,7 +114,7 @@ def test_last_active_admin_rule(client, admin):
             set_user_active(db, db.get(User, root_id), second_id, False)
 
 
-def test_provisioning_rules(client, auth):
+def test_provisioning_rules(client, user_auth):
     with SessionLocal() as db:
         with pytest.raises(ProvisioningError, match="at least 12"):
             provision_admin(db, "weak@creditshield.dev", "short")

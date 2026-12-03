@@ -1,12 +1,11 @@
 import {
   AlertTriangle, BarChart3, Bell, Bookmark, BrainCircuit, FileText, FlaskConical, Gauge, LayoutDashboard,
-  Menu, Moon, PieChart, Scale, Search, ShieldHalf, Sun, Upload, Users, X,
+  Menu, Moon, PieChart, Scale, Search, Sun, Upload, Users, X,
 } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import NextPayLogo from "../components/NextPayLogo";
 import { useTheme } from "../context/ThemeContext";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
-import { useAuth } from "../context/AuthContext";
 import api from "../services/api";
 import { dateTime } from "../utils/format";
 
@@ -32,8 +31,6 @@ export const NAV_GROUPS = [
   ] },
 ];
 export const NAV = NAV_GROUPS.flatMap((g) => g.items);
-// Shown only to Admins; the backend enforces the role on every /api/admin endpoint.
-export const ADMIN_NAV = { to: "/administration", label: "Administration", icon: ShieldHalf };
 
 const NOTIFY_TYPES = ["PREDICTION_CREATED", "BULK_UPLOAD", "REPORT_GENERATED", "THRESHOLD_CHANGED", "SETTINGS_UPDATED", "RECORD_DELETED", "WATCHLIST_ADDED", "DISPUTE_RAISED", "DISPUTE_STATUS_UPDATED"];
 const describe = (n) => {
@@ -63,8 +60,7 @@ const describe = (n) => {
 };
 
 function Sidebar({ onNavigate }) {
-  const { user } = useAuth();
-  const groups = user?.role === "ADMIN" ? [...NAV_GROUPS, { title: "Admin", items: [ADMIN_NAV] }] : NAV_GROUPS;
+  const groups = NAV_GROUPS;
   return (
     <div className="flex h-full flex-col">
       <Link to="/" onClick={onNavigate} className="flex h-16 items-center gap-2.5 border-b border-line px-5" aria-label="NextPay home">
@@ -117,13 +113,10 @@ export function ThemeToggle() {
 }
 
 function Notifications() {
-  const { user } = useAuth();
-  // Seen-state is stored per account, so one user's actions never affect another user on the same browser.
-  const seenKey = `cs_notif_seen_${user?.id ?? "anon"}`;
+  const seenKey = "np_notif_seen";
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState([]);
   const [lastSeen, setLastSeen] = useState(() => localStorage.getItem(seenKey) || "");
-  useEffect(() => setLastSeen(localStorage.getItem(seenKey) || ""), [seenKey]);
   const ref = useRef(null);
   const navigate = useNavigate();
   const location = useLocation();
@@ -201,7 +194,7 @@ export default function AppLayout() {
   const [query, setQuery] = useState("");
   const location = useLocation();
   const navigate = useNavigate();
-  const current = [...NAV, ADMIN_NAV].find((n) => (n.end ? location.pathname === n.to : location.pathname.startsWith(n.to))) || NAV[0];
+  const current = NAV.find((n) => (n.end ? location.pathname === n.to : location.pathname.startsWith(n.to))) || NAV[0];
 
   const search = (e) => {
     e.preventDefault();

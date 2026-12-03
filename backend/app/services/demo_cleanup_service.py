@@ -1,4 +1,4 @@
-"""Bounded cleanup for abandoned, uniquely identified visitor workspaces."""
+"""Bounded cleanup for expired rate-limit buckets and legacy inactive demo workspaces."""
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
@@ -17,12 +17,14 @@ from app.models import (
     User,
     WatchlistEntry,
 )
+from app.services.workspace_service import PUBLIC_WORKSPACE_EMAIL
 
 
 def _eligible(cutoff: datetime):
     return (
         User.is_demo.is_(True),
         User.role == "USER",
+        User.email != PUBLIC_WORKSPACE_EMAIL,
         User.email.like("visitor-%@demo.nextpay.invalid"),
         User.last_activity_at.is_not(None),
         User.last_activity_at < cutoff,

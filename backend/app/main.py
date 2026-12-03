@@ -8,8 +8,9 @@ from fastapi.responses import JSONResponse
 
 from app.config import get_settings
 from app.database import SessionLocal
-from app.services.integrity_service import initialize_model
+from app.middleware.rate_limit import PublicSecurityMiddleware
 from app.routes import admin, analytics, auth, bulk_prediction, disputes, financial, insights, internal, prediction, reports, system
+from app.services.integrity_service import initialize_model
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("creditshield")
@@ -25,12 +26,14 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(title="NextPay API", version=get_settings().APP_VERSION, lifespan=lifespan)
 
+app.add_middleware(PublicSecurityMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=[o.strip() for o in get_settings().FRONTEND_URL.split(",")],
+    allow_origins=get_settings().cors_origins(),
     allow_credentials=True,
-    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type"],
+    expose_headers=["Content-Disposition"],
 )
 
 
@@ -44,4 +47,3 @@ for r in (auth, insights, financial, prediction, bulk_prediction, analytics, rep
     app.include_router(r.router)
 
 app.include_router(disputes.customer_router)
-

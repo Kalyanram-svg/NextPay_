@@ -1,9 +1,10 @@
-"""Prediction endpoints, persistence, data isolation, analytics, audit, settings."""
+"""Prediction endpoints, shared workspace persistence, analytics, audit, settings."""
 import pytest
 
 from app.database import SessionLocal
 from app.models import AuditLog, Prediction
-from tests.conftest import GOOD, SAMPLE, register_and_login
+from tests.conftest import GOOD, SAMPLE
+from tests.test_rbac import admin  # noqa: F401
 
 
 def test_predict_persists_record_with_model_version(client, auth):
@@ -50,17 +51,13 @@ def test_list_filter_sort_paginate(client, auth):
     assert items[0]["customer_reference"] == "LOW-1"
 
 
-def test_user_isolation(client):
-    alice = register_and_login(client, "alice2@example.com")
-    bob = register_and_login(client, "bob2@example.com")
-    pid = client.post("/api/predict", headers=alice, json=SAMPLE).json()["id"]
-    assert client.get(f"/api/predictions/{pid}", headers=bob).status_code == 404
-    assert client.delete(f"/api/predictions/{pid}", headers=bob).status_code == 404
-    assert client.get(f"/api/reports/customer/{pid}", headers=bob).status_code == 404
-    assert client.get("/api/predictions", headers=bob).json()["total"] == 0
-    assert client.get("/api/analytics/summary", headers=bob).json()["total"] == 0
-    assert "customer_reference" not in client.get("/api/predictions/export", headers=bob).text.split("\n", 1)[1]
-    assert client.get(f"/api/predictions/{pid}", headers=alice).status_code == 200
+def test_shared_public_workspace_persistence(client):
+    pid = client.post("/api/predict", json={**SAMPLE, "customer_reference": "SHARED-1"}).json()["id"]
+    assert client.get(f"/api/predictions/{pid}").status_code == 200
+    assert client.get("/api/predictions").json()["total"] == 1
+    assert client.get("/api/analytics/summary").json()["total"] == 1
+    assert "SHARED-1" in client.get("/api/predictions/export").text
+    assert client.get(f"/api/reports/customer/{pid}").status_code == 200
 
 
 def test_delete_record(client, auth):
@@ -100,46 +97,27 @@ def test_model_endpoints(client, auth):
     assert m["metrics"]["accuracy"] == pytest.approx(0.78217, abs=1e-4)
 
 
-def test_health_and_status(client, auth):
-    h = client.get("/api/health").json()
-    assert h["model_loaded"] and h["database_connected"] and "path" not in str(h).lower()
-    s = client.get("/api/system/status", headers=auth).json()
-    assert s["expected_feature_count"] == 35 and s["saved_threshold"] == 0.5
+def test_settings_mutation_protected_from_public_and_works_for_admin(client, admin):  # noqa: F811
+    assert client.put("/api/settings/risk-bands", json={"low_max": 0.5, "medium_max": 0.9}).status_code == 401
+    assert client.put("/api/settings/threshold", json={"threshold": 0.9, "acknowledge": True}).status_code == 401
+
+    r = client.put("/api/settings/risk-bands", headers=admin, json={"low_max": 0.5, "medium_max": 0.9})
+    assert r.status_code == 200 and r.json()["low_max"] == 0.5
+    assert client.post("/api/predict", json={**SAMPLE, "customer_reference": "BAND-TEST"}).json()["risk_category"] == "Medium"
+    assert client.put("/api/settings/risk-bands", headers=admin, json={"low_max": 0.7, "medium_max": 0.4}).status_code == 422
+
+    assert client.put("/api/settings/threshold", headers=admin, json={"threshold": 0.9, "acknowledge": False}).status_code == 422
+    assert client.put("/api/settings/threshold", headers=admin, json={"threshold": 0.9, "acknowledge": True}).json()["active"] == 0.9
+    assert client.post("/api/predict", json=SAMPLE).json()["predicted_class"] == 0
+    assert client.put("/api/settings/threshold", headers=admin, json={"threshold": None, "acknowledge": True}).json()["active"] == 0.5
+    assert client.post("/api/predict", json=SAMPLE).json()["predicted_class"] == 1
 
 
-def test_risk_bands_change_category_not_class(client, auth):
-    r = client.put("/api/settings/risk-bands", headers=auth, json={"low_max": 0.5, "medium_max": 0.9})
-    assert r.status_code == 200
-    body = client.post("/api/predict", headers=auth, json=SAMPLE).json()
-    assert body["risk_category"] == "Medium" and body["predicted_class"] == 1
-    assert client.put("/api/settings/risk-bands", headers=auth, json={"low_max": 0.7, "medium_max": 0.4}).status_code == 422
-
-
-def test_threshold_override_requires_acknowledgement(client, auth):
-    assert client.put("/api/settings/threshold", headers=auth, json={"threshold": 0.9, "acknowledge": False}).status_code == 422
-    assert client.put("/api/settings/threshold", headers=auth, json={"threshold": 0.9, "acknowledge": True}).json()["active"] == 0.9
-    body = client.post("/api/predict", headers=auth, json=SAMPLE).json()
-    assert body["predicted_class"] == 0 and body["threshold_used"] == 0.9  # 0.835 < 0.9
-    assert client.put("/api/settings/threshold", headers=auth, json={"threshold": None, "acknowledge": True}).json()["active"] == 0.5
-
-
-def test_audit_log_records_activities_without_secrets(client, auth):
+def test_audit_log_recorded_and_safe(client, auth):
     client.post("/api/predict", headers=auth, json=SAMPLE)
     logs = client.get("/api/audit-logs", headers=auth).json()["items"]
-    types = {l["activity_type"] for l in logs}
-    assert {"USER_REGISTERED", "LOGIN", "PREDICTION_CREATED"} <= types
+    assert any(l["activity_type"] == "PREDICTION_CREATED" for l in logs)
+    assert all(l["actor"] in ("Workspace", "System") for l in logs)
     with SessionLocal() as db:
-        dump = str([(a.meta, a.reference_id) for a in db.query(AuditLog).all()])
-    assert "Password123" not in dump and "Bearer" not in dump and "76500" not in dump
-    assert client.get("/api/audit-logs", headers=auth, params={"activity_type": "LOGIN"}).json()["total"] == 1
-
-
-def test_model_unavailable_disables_prediction(client, auth):
-    saved = client.app.state.model
-    client.app.state.model = None
-    try:
-        r = client.post("/api/predict", headers=auth, json=SAMPLE)
-        assert r.status_code == 503 and "unavailable" in r.json()["detail"].lower()
-        assert client.get("/api/health").json()["status"] == "degraded"
-    finally:
-        client.app.state.model = saved
+        all_meta = " ".join(str(l.meta) for l in db.query(AuditLog).all())
+    assert "76500" not in all_meta

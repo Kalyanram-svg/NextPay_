@@ -1,9 +1,9 @@
-"""FastAPI routes for Credit Data Dispute & Correction Tracker."""
+"""FastAPI routes for Credit Data Dispute & Correction Tracker (shared public workspace)."""
 from fastapi import APIRouter, Depends, Query, status
 from sqlalchemy.orm import Session
 
 from app.database import get_db
-from app.dependencies import get_current_user
+from app.dependencies import get_workspace_user_dep
 from app.models import User
 from app.schemas import (
     CustomerDisputeOverview,
@@ -22,7 +22,7 @@ router = APIRouter(prefix="/api/disputes", tags=["disputes"])
 
 
 @router.get("/meta/fields")
-def get_dispute_meta(user: User = Depends(get_current_user)):
+def get_dispute_meta():
     """Retrieve supported financial fields, complaint categories, and statuses."""
     return {
         "supported_fields": SUPPORTED_DISPUTE_FIELDS,
@@ -33,7 +33,7 @@ def get_dispute_meta(user: User = Depends(get_current_user)):
 
 @router.get("/summary", response_model=DisputeSummary)
 def dispute_summary(
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_workspace_user_dep),
     db: Session = Depends(get_db),
 ):
     """Dashboard KPIs: total, received, under review, resolved, and rejected dispute counts."""
@@ -48,7 +48,7 @@ def list_disputes(
     customer_reference: str | None = Query(None, max_length=64),
     page: int = Query(1, ge=1),
     page_size: int = Query(25, ge=1, le=100),
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_workspace_user_dep),
     db: Session = Depends(get_db),
 ):
     """Retrieve paginated disputes with optional search and category/status filters."""
@@ -68,7 +68,7 @@ def list_disputes(
 @router.post("", response_model=DisputeOut, status_code=status.HTTP_201_CREATED)
 def create_dispute(
     payload: DisputeCreate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_workspace_user_dep),
     db: Session = Depends(get_db),
 ):
     """Raise a new financial data dispute for an existing customer prediction."""
@@ -78,7 +78,7 @@ def create_dispute(
 @router.get("/{dispute_id}", response_model=DisputeOut)
 def get_dispute(
     dispute_id: int,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_workspace_user_dep),
     db: Session = Depends(get_db),
 ):
     """Retrieve details for a specific dispute record."""
@@ -89,7 +89,7 @@ def get_dispute(
 def update_dispute(
     dispute_id: int,
     payload: DisputeUpdate,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_workspace_user_dep),
     db: Session = Depends(get_db),
 ):
     """Update dispute investigation notes, review status, or verified correction value."""
@@ -103,7 +103,7 @@ customer_router = APIRouter(prefix="/api/customers", tags=["disputes"])
 @customer_router.get("/{customer_reference}/disputes", response_model=CustomerDisputeOverview)
 def customer_disputes(
     customer_reference: str,
-    user: User = Depends(get_current_user),
+    user: User = Depends(get_workspace_user_dep),
     db: Session = Depends(get_db),
 ):
     """Retrieve chronological dispute history and summary for a customer profile."""

@@ -61,11 +61,9 @@ def test_large_bulk_pdf_is_summarised_with_csv_pointer(client, auth):
     assert len(r.content) < 500_000
 
 
-def test_report_ownership_and_audit(client, auth):
+def test_report_public_access_and_invalid_tz(client, auth):
     p = make_prediction(client, auth, "OWN")
     b = upload(client, auth, make_csv([GOOD])).json()
-    other = register_and_login(client, "pdfthief@example.com")
-    assert client.get(f"/api/reports/customer/{p['id']}", headers=other).status_code == 404
-    assert client.get(f"/api/reports/bulk/{b['id']}", headers=other).status_code == 404
-    assert client.get(f"/api/reports/customer/{p['id']}").status_code == 401
-    assert client.get(f"/api/reports/customer/{p['id']}", headers=auth, params={"tz": "Nowhere/City"}).status_code == 422
+    assert client.get(f"/api/reports/customer/{p['id']}").status_code == 200
+    assert client.get(f"/api/reports/bulk/{b['id']}").status_code == 200
+    assert client.get(f"/api/reports/customer/{p['id']}", params={"tz": "Nowhere/City"}).status_code == 422

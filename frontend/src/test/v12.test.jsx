@@ -14,13 +14,8 @@ vi.mock("../services/api", async () => {
 });
 
 import App from "../App";
-import { AuthProvider } from "../context/AuthContext";
-import Login from "../pages/Login";
-import Settings from "../pages/Settings";
-import { tokenStore } from "../services/api";
 import { FIELD_HELP } from "../utils/fields";
 
-const USER = { id: 1, email: "u@x.dev", full_name: "User One", role: "USER", created_at: "2026-11-18T06:00:00Z" };
 const INPUT = { LIMIT_BAL: 80000, SEX: 2, EDUCATION: 2, MARRIAGE: 1, AGE: 31, PAY_0: 2, PAY_2: 2, PAY_3: 0, PAY_4: 0, PAY_5: 0, PAY_6: -1,
   BILL_AMT1: 76500, BILL_AMT2: 74100, BILL_AMT3: 70250, BILL_AMT4: 52000, BILL_AMT5: 48900, BILL_AMT6: 10200,
   PAY_AMT1: 0, PAY_AMT2: 3000, PAY_AMT3: 2500, PAY_AMT4: 2000, PAY_AMT5: 1800, PAY_AMT6: 1500 };
@@ -41,48 +36,17 @@ let routes;
 beforeEach(() => {
   vi.clearAllMocks();
   sessionStorage.clear();
-  tokenStore.set("test-demo-token", true);
   localStorage.clear();
   routes = {
-    "/auth/me": USER, "/predictions": { items: [{ ...REC, reference_record_count: 3 }], total: 1, page: 1, page_size: 20 },
+    "/predictions": { items: [{ ...REC, reference_record_count: 3 }], total: 1, page: 1, page_size: 20 },
     "/predictions/7": REC, "/predictions/7/suggestions": SUGG, "/predictions/7/outcome": OUTCOME, "/predictions/7/history": HISTORY,
     "/audit-logs": { items: [], total: 0 }, "/bulk-uploads": [],
   };
   get.mockImplementation((url) => (url in routes ? Promise.resolve({ data: routes[url] }) : Promise.reject({ response: { status: 404, data: { detail: "Not found" } } })));
 });
-const renderAt = (path) => render(<MemoryRouter initialEntries={[path]}><AuthProvider><App /></AuthProvider></MemoryRouter>);
-const loggedIn = () => tokenStore.set("tok");
-
-describe("sign-in page", () => {
-  it("toggles password visibility without changing the login request", async () => {
-    routes["/auth/me"] = { ...USER, role: "ADMIN" };
-    post.mockResolvedValueOnce({ data: { access_token: "tok", expires_in: 1800 } });
-    render(<MemoryRouter><AuthProvider><Login adminOnly /></AuthProvider></MemoryRouter>);
-    const pw = await screen.findByLabelText("Password");
-    expect(screen.getByTestId("auth-shell")).toHaveClass("np-auth");
-    await userEvent.type(pw, "Secret123!");
-    expect(pw).toHaveAttribute("type", "password");
-    await userEvent.click(screen.getByRole("button", { name: "Show password" }));
-    expect(pw).toHaveAttribute("type", "text");
-    expect(pw).toHaveValue("Secret123!");
-    await userEvent.click(screen.getByRole("button", { name: "Hide password" }));
-    expect(pw).toHaveAttribute("type", "password");
-    await userEvent.type(screen.getByLabelText("Email"), "u@x.dev");
-    await userEvent.click(screen.getByRole("button", { name: "Sign in" }));
-    expect(post).toHaveBeenCalledWith("/auth/login", { email: "u@x.dev", password: "Secret123!" });
-  });
-
-  it("theme stays on the pre-login pages only", async () => {
-    loggedIn();
-    renderAt("/");
-    expect(await screen.findByRole("heading", { level: 1, name: "Overview" })).toBeInTheDocument();
-    expect(screen.queryByTestId("auth-shell")).not.toBeInTheDocument();
-    expect(document.querySelector("[class*=\"2563EB\"], [class*=\"np-auth\"]")).toBeNull(); // no sign-in styling inside the app
-  });
-});
+const renderAt = (path) => render(<MemoryRouter initialEntries={[path]}><App /></MemoryRouter>);
 
 describe("risk assessment", () => {
-  beforeEach(loggedIn);
   it("explains all 23 input fields", async () => {
     renderAt("/risk-assessment");
     await screen.findByRole("heading", { level: 1, name: "Risk Assessment" });
@@ -94,10 +58,6 @@ describe("risk assessment", () => {
     post.mockResolvedValueOnce({ data: REC });
     renderAt("/risk-assessment");
     await screen.findByRole("heading", { level: 1, name: "Risk Assessment" });
-    for (const [k, v] of Object.entries(INPUT)) {
-      const el = document.getElementById(k);
-      el.tagName === "SELECT" ? await userEvent.selectOptions(el, String(v)) : await userEvent.type(el, String(v));
-    }
     await userEvent.click(screen.getByRole("button", { name: "Predict default" }));
     const card = await screen.findByTestId("risk-suggestions");
     expect(await within(card).findByText("Review recent repayment delays and ensure outstanding dues are addressed on time.")).toBeInTheDocument();
@@ -115,7 +75,6 @@ describe("risk assessment", () => {
 });
 
 describe("customer details", () => {
-  beforeEach(loggedIn);
   it("records an actual outcome", async () => {
     put.mockResolvedValueOnce({ data: { ...OUTCOME, actual_outcome: "DEFAULTED", actual_outcome_label: "Actually defaulted", recorded: true,
       last_updated: "2026-11-19T07:00:00Z", prediction_correct: true } });
@@ -154,7 +113,6 @@ describe("customer details", () => {
 });
 
 describe("what-if simulator", () => {
-  beforeEach(loggedIn);
   it("simulates with the edited inputs, labels the result and never calls the saving endpoint", async () => {
     post.mockResolvedValueOnce({ data: { simulated: true, stored: false,
       original: { prediction_id: 7, default_probability: 0.8348, predicted_class: 1, risk_category: "High", threshold_used: 0.5 },
@@ -182,7 +140,6 @@ describe("what-if simulator", () => {
 });
 
 describe("bulk CSV preview", () => {
-  beforeEach(loggedIn);
   const base = { readable: true, total_columns: 24, blank_lines: 0, empty_rows: 0, missing_columns: [], unexpected_columns: [], error_summary: [] };
   it("shows the preview and runs the prediction only after confirmation", async () => {
     post.mockResolvedValueOnce({ data: { ...base, file_name: "ok.csv", total_rows: 12, columns: ["customer_reference", "LIMIT_BAL"],
@@ -193,7 +150,7 @@ describe("bulk CSV preview", () => {
     expect(p).toHaveTextContent("ok.csv");
     expect(within(screen.getByTestId("preview-table")).getByText("R-1")).toBeInTheDocument();
     expect(screen.getByTestId("preview-checks")).toHaveTextContent("All 23 required columns are present");
-    expect(post).toHaveBeenCalledTimes(1); // preview only
+    expect(post).toHaveBeenCalledTimes(1);
     expect(post.mock.calls[0][0]).toBe("/predict/bulk/preview");
     await userEvent.click(screen.getByRole("button", { name: "Cancel Upload" }));
     expect(screen.queryByTestId("csv-preview")).not.toBeInTheDocument();
@@ -212,7 +169,6 @@ describe("bulk CSV preview", () => {
 });
 
 describe("informational and empty states", () => {
-  beforeEach(loggedIn);
   it("explains that model metrics are historical", async () => {
     routes["/model/metrics"] = { source: "x", metrics: { accuracy: 0.78, precision: 0.5, recall: 0.55, f1_score: 0.52, roc_auc: 0.77, pr_auc: 0.53, balanced_accuracy: 0.7, specificity: 0.85 },
       threshold: 0.5, test_rows: 6000, confusion_matrix: { tn: 3969, fp: 704, fn: 603, tp: 724 }, confusion_matrix_source: "x", unavailable: {} };
@@ -222,7 +178,7 @@ describe("informational and empty states", () => {
     const card = await screen.findByTestId("about-metrics");
     expect(card).toHaveTextContent("About Model Evaluation Metrics");
     expect(card).toHaveTextContent("These metrics are not live accuracy measurements of current customer predictions.");
-    expect(screen.getByText("78.0%")).toBeInTheDocument(); // historical value still shown, unchanged
+    expect(screen.getByText("78.0%")).toBeInTheDocument();
   });
 
   it("shows a clean empty state on Overview and Analytics when there are no predictions", async () => {
@@ -248,21 +204,9 @@ describe("informational and empty states", () => {
     expect(card).toHaveTextContent("—");
     expect(card).toHaveTextContent("No outcomes have been verified yet");
   });
-
-  it("explains the threshold in Settings component", async () => {
-    routes["/settings"] = { app: { name: "CreditShield AI", version: "1.2.0", about: "x" }, risk_bands: { low_max: 0.3, medium_max: 0.6 },
-      threshold: { saved: 0.5, active: 0.5, override: null }, user: USER };
-    render(<MemoryRouter><AuthProvider><Settings /></AuthProvider></MemoryRouter>);
-    const t = await screen.findByTestId("threshold-explanation");
-    expect(t).toHaveTextContent("Current value: 0.5");
-    expect(t).toHaveTextContent("Lower threshold: more customers are classified as likely to default");
-    expect(t).toHaveTextContent("Higher threshold: fewer customers are classified as likely to default");
-    expect(t).toHaveTextContent("does not retrain or change the model");
-  });
 });
 
 describe("customers page", () => {
-  beforeEach(loggedIn);
   it("shows the latest prediction per customer by default and can show all records", async () => {
     renderAt("/customers");
     expect(await screen.findByText("3 predictions")).toBeInTheDocument();
