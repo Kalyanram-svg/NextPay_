@@ -1,6 +1,6 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
-  "name": "nextpay-frontend",
+ "name": "nextpay-frontend-shared-test",
   "main": "./worker.js",
   "compatibility_date": "2026-04-01",
   "assets": {
