@@ -32,3 +32,6 @@ e2e/downloads/
 
 !.env.production.example
 !**/.env.production.example
+
+backend/.env.mysql
+backend/certs/
