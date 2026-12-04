@@ -22,3 +22,4 @@ PyJWT==2.15.1
 argon2-cffi==25.1.0
 
 reportlab==5.1.0
+PyMySQL>=1.1
