@@ -17,7 +17,7 @@ Usage (from backend/, venv active):
 from __future__ import annotations
 
 import argparse
-from datetime import timezone
+from datetime import datetime, timezone
 from decimal import Decimal
 import json
 import math
@@ -76,6 +76,10 @@ def _coerce_reflected_float_columns(metadata: MetaData) -> None:
 def _normalize_row(row_dict: dict, table: Table, target_is_mysql: bool) -> dict:
     out: dict = {}
     for col in table.columns:
+        if col.name not in row_dict:
+            # Target-only columns (e.g. users.is_demo / users.last_activity_at when
+            # source is pre-f7a9b1c3d5e7) are omitted so target DB defaults apply.
+            continue
         val = row_dict[col.name]
         if val is None:
             out[col.name] = None
@@ -131,7 +135,8 @@ def inspect_counts(src_engine, dst_engine) -> dict[str, tuple[int, int]]:
     dst_meta.reflect(bind=dst_engine)
     counts: dict[str, tuple[int, int]] = {}
     with src_engine.connect() as sc, dst_engine.connect() as dc:
-        sc.execute(text("SET TRANSACTION READ ONLY"))
+        if sc.dialect.name == "postgresql":
+            sc.execute(text("SET TRANSACTION READ ONLY"))
         for tbl in TABLE_ORDER:
             s_cnt = sc.scalar(select(func.count()).select_from(src_meta.tables[tbl])) if tbl in src_meta.tables else 0
             d_cnt = dc.scalar(select(func.count()).select_from(dst_meta.tables[tbl])) if tbl in dst_meta.tables else 0
@@ -176,6 +181,11 @@ _PARITY_COLUMNS: dict[str, tuple[tuple[str, bool], ...]] = {
 }
 
 
+WORKSPACE_EMAIL = "public-workspace@nextpay.local"
+LEGACY_DEMO_EMAIL = "nextpay-demo@local.invalid"
+NON_LOGIN_HASH = "!public-workspace-no-login!"
+
+
 def verify_parity(src_engine, dst_engine) -> list[str]:
     src_meta, dst_meta = MetaData(), MetaData()
     src_meta.reflect(bind=src_engine)
@@ -185,7 +195,8 @@ def verify_parity(src_engine, dst_engine) -> list[str]:
     issues: list[str] = []
 
     with src_engine.connect() as sc, dst_engine.connect() as dc:
-        sc.execute(text("SET TRANSACTION READ ONLY"))
+        if sc.dialect.name == "postgresql":
+            sc.execute(text("SET TRANSACTION READ ONLY"))
         for tbl in TABLE_ORDER:
             if tbl not in src_meta.tables:
                 continue
@@ -193,34 +204,76 @@ def verify_parity(src_engine, dst_engine) -> list[str]:
                 issues.append(f"Missing target table: {tbl}")
                 continue
             st, dt = src_meta.tables[tbl], dst_meta.tables[tbl]
+            src_has_ws = (
+                tbl == "users"
+                and int(sc.scalar(select(func.count()).select_from(st).where(st.c.email == WORKSPACE_EMAIL)) or 0) > 0
+            )
+            dst_ws_rows = (
+                dc.execute(select(dt).where(dt.c.email == WORKSPACE_EMAIL)).mappings().all()
+                if tbl == "users" and not src_has_ws
+                else []
+            )
+            dst_filter = (dt.c.email != WORKSPACE_EMAIL) if (tbl == "users" and not src_has_ws and dst_ws_rows) else None
+
             s_cnt = int(sc.scalar(select(func.count()).select_from(st)) or 0)
-            d_cnt = int(dc.scalar(select(func.count()).select_from(dt)) or 0)
+            d_cnt_q = select(func.count()).select_from(dt)
+            if dst_filter is not None:
+                d_cnt_q = d_cnt_q.where(dst_filter)
+            d_cnt = int(dc.scalar(d_cnt_q) or 0)
             if s_cnt != d_cnt:
                 issues.append(f"{tbl}: row count mismatch source={s_cnt} target={d_cnt}")
                 continue
+            if tbl == "users" and not src_has_ws and dst_ws_rows:
+                ws = dst_ws_rows[0]
+                if ws.get("role") != "USER" or ("is_demo" in dt.c and ws.get("is_demo") not in (0, False)):
+                    issues.append("users: synthesized workspace user has invalid role/is_demo flags")
             if "id" in st.c and s_cnt > 0:
                 s_minmax = sc.execute(select(func.min(st.c.id), func.max(st.c.id))).one()
-                d_minmax = dc.execute(select(func.min(dt.c.id), func.max(dt.c.id))).one()
+                d_mm_q = select(func.min(dt.c.id), func.max(dt.c.id))
+                if dst_filter is not None:
+                    d_mm_q = d_mm_q.where(dst_filter)
+                d_minmax = dc.execute(d_mm_q).one()
                 if tuple(s_minmax) != tuple(d_minmax):
                     issues.append(f"{tbl}: ID range mismatch source={s_minmax} target={d_minmax}")
             if tbl in _PARITY_COLUMNS and s_cnt > 0:
                 s_rows = sc.execute(select(st).order_by(st.c.id)).mappings().all()
-                d_rows = dc.execute(select(dt).order_by(dt.c.id)).mappings().all()
+                d_q = select(dt)
+                if dst_filter is not None:
+                    d_q = d_q.where(dst_filter)
+                d_rows = dc.execute(d_q.order_by(dt.c.id)).mappings().all()
                 for sr, dr in zip(s_rows, d_rows):
                     for key, is_json in _PARITY_COLUMNS[tbl]:
+                        if key not in st.c:
+                            if tbl == "users" and key == "is_demo" and key in dt.c:
+                                if dr[key] not in (0, False):
+                                    issues.append(f"{tbl}#{sr['id']}: target-only '{key}' expected default 0/False, got {dr[key]!r}")
+                                    break
+                            elif tbl == "users" and key == "last_activity_at" and key in dt.c:
+                                if dr[key] is not None:
+                                    issues.append(f"{tbl}#{sr['id']}: target-only '{key}' expected NULL, got {dr[key]!r}")
+                                    break
+                            continue
                         if not _compare_values(sr[key], dr[key], expect_json=is_json):
                             issues.append(f"{tbl}#{sr['id']}: mismatch on '{key}'")
                             break
     return issues
 
 
-def transfer_data(src_engine, dst_engine, *, replace_bootstrap: bool = False, batch_size: int = 500) -> dict[str, int]:
+def transfer_data(
+    src_engine,
+    dst_engine,
+    *,
+    replace_bootstrap: bool = False,
+    ensure_workspace_user: bool | None = None,
+    batch_size: int = 500,
+) -> dict[str, int]:
     src_meta, dst_meta = MetaData(), MetaData()
     src_meta.reflect(bind=src_engine)
     dst_meta.reflect(bind=dst_engine)
     _coerce_reflected_float_columns(src_meta)
     _coerce_reflected_float_columns(dst_meta)
     target_is_mysql = is_mysql_url(str(dst_engine.url))
+    should_ensure_ws = replace_bootstrap if ensure_workspace_user is None else ensure_workspace_user
 
     # Safety check: ensure target has no pre-existing non-bootstrap business rows.
     with dst_engine.connect() as dc:
@@ -232,16 +285,17 @@ def transfer_data(src_engine, dst_engine, *, replace_bootstrap: bool = False, ba
                 continue
             if tbl == "users" and cnt == 1 and replace_bootstrap:
                 only_email = dc.scalar(select(dst_meta.tables["users"].c.email))
-                if only_email == "public-workspace@nextpay.local":
+                if only_email == WORKSPACE_EMAIL:
                     continue
             raise RuntimeError(f"Target table '{tbl}' is not empty ({cnt} rows). Refusing to overwrite existing data.")
 
     transferred: dict[str, int] = {}
     with src_engine.connect() as sc, dst_engine.begin() as dc:
-        sc.execute(text("SET TRANSACTION READ ONLY"))
+        if sc.dialect.name == "postgresql":
+            sc.execute(text("SET TRANSACTION READ ONLY"))
         if replace_bootstrap:
             users_tbl = dst_meta.tables["users"]
-            dc.execute(users_tbl.delete().where(users_tbl.c.email == "public-workspace@nextpay.local"))
+            dc.execute(users_tbl.delete().where(users_tbl.c.email == WORKSPACE_EMAIL))
 
         for tbl in TABLE_ORDER:
             if tbl not in src_meta.tables:
@@ -254,6 +308,34 @@ def transfer_data(src_engine, dst_engine, *, replace_bootstrap: bool = False, ba
             for start in range(0, len(payloads), batch_size):
                 dc.execute(dt.insert(), payloads[start:start + batch_size])
             transferred[tbl] = len(payloads)
+
+        if should_ensure_ws:
+            users_tbl = dst_meta.tables["users"]
+            has_ws = int(dc.scalar(select(func.count()).select_from(users_tbl).where(users_tbl.c.email == WORKSPACE_EMAIL)) or 0) > 0
+            if not has_ws:
+                legacy_settings = dc.scalar(select(users_tbl.c.settings).where(users_tbl.c.email == LEGACY_DEMO_EMAIL))
+                if isinstance(legacy_settings, str):
+                    legacy_settings = json.loads(legacy_settings)
+                next_uid = int(dc.scalar(select(func.coalesce(func.max(users_tbl.c.id), 0))) or 0) + 1
+                now_utc = datetime.now(timezone.utc)
+                ws_payload = _normalize_row(
+                    {
+                        "id": next_uid,
+                        "email": WORKSPACE_EMAIL,
+                        "full_name": "NextPay Public Workspace",
+                        "password_hash": NON_LOGIN_HASH,
+                        "is_active": True,
+                        "role": "USER",
+                        "is_demo": False,
+                        "last_activity_at": None,
+                        "settings": dict(legacy_settings or {}),
+                        "created_at": now_utc,
+                        "updated_at": now_utc,
+                    },
+                    users_tbl,
+                    target_is_mysql,
+                )
+                dc.execute(users_tbl.insert(), [ws_payload])
 
         if target_is_mysql:
             for tbl in AUTO_INCREMENT_TABLES:

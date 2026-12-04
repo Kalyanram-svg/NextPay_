@@ -295,3 +295,202 @@ def test_verify_consistency_tidb_error_1235_readonly_fallback(monkeypatch):
         assert c.execute(text("SELECT val FROM t WHERE id = 1")).scalar() == 10
     sqlite_eng.dispose()
 
+
+def test_migration_e6f8a0b2c4d6_to_f1a2b3c4d5e6_schema_skew_and_workspace():
+    import importlib.util
+    from sqlalchemy import Boolean, Column, DateTime, Double, ForeignKey, Integer, JSON, MetaData, String, Table, Text, create_engine, select, text
+
+    spec = importlib.util.spec_from_file_location(
+        "migrate_pg_to_tidb", BACKEND_DIR / "scripts" / "migrate_pg_to_tidb.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+
+    # 1. _normalize_row skips target-only columns missing from source row_dict
+    e6_user_row = {
+        "id": 1,
+        "email": "user1@gmail.com",
+        "full_name": "User One",
+        "password_hash": "hash1",
+        "is_active": True,
+        "role": "USER",
+        "settings": {"theme": "light"},
+        "created_at": datetime(2026, 11, 27, 4, 21, 51, 834662, tzinfo=timezone.utc),
+        "updated_at": datetime(2026, 11, 27, 4, 21, 51, 834662, tzinfo=timezone.utc),
+    }
+    norm = mod._normalize_row(e6_user_row, User.__table__, target_is_mysql=True)
+    assert "is_demo" not in norm
+    assert "last_activity_at" not in norm
+    assert norm["settings"] == {"theme": "light"}
+    assert norm["created_at"] == datetime(2026, 11, 27, 4, 21, 51, 834662)
+
+    # 2. End-to-end transfer + parity from simulated e6f8a0b2c4d6 source -> f1a2b3c4d5e6 target
+    src_eng = create_engine("sqlite:///:memory:")
+    dst_eng = create_engine("sqlite:///:memory:")
+
+    src_meta = MetaData()
+    src_users = Table(
+        "users", src_meta,
+        Column("id", Integer, primary_key=True),
+        Column("email", String(255), unique=True, nullable=False),
+        Column("full_name", String(120)),
+        Column("password_hash", Text, nullable=False),
+        Column("is_active", Boolean, nullable=False),
+        Column("role", String(10), nullable=False),
+        Column("settings", JSON, nullable=False),
+        Column("created_at", DateTime),
+        Column("updated_at", DateTime),
+    )
+    src_mv = Table(
+        "model_versions", src_meta,
+        Column("id", Integer, primary_key=True),
+        Column("model_name", String(120), nullable=False),
+        Column("model_version", String(40), nullable=False),
+        Column("artifact_filename", String(255), nullable=False),
+        Column("artifact_checksum", String(64), unique=True, nullable=False),
+        Column("threshold", Double, nullable=False),
+        Column("metadata", JSON, nullable=False),
+        Column("created_at", DateTime),
+        Column("sklearn_version", String(20)),
+        Column("last_verified_at", DateTime),
+        Column("last_verification_status", String(20)),
+    )
+    src_bulk = Table("bulk_uploads", src_meta, Column("id", Integer, primary_key=True), Column("user_id", Integer))
+    src_preds = Table("predictions", src_meta, Column("id", Integer, primary_key=True), Column("user_id", Integer))
+    Table("prediction_outcomes", src_meta, Column("id", Integer, primary_key=True))
+    Table("watchlist_entries", src_meta, Column("id", Integer, primary_key=True))
+    Table("anomaly_reviews", src_meta, Column("id", Integer, primary_key=True))
+    Table("customer_data_disputes", src_meta, Column("id", Integer, primary_key=True))
+    src_audits = Table(
+        "audit_logs", src_meta,
+        Column("id", Integer, primary_key=True),
+        Column("user_id", Integer, ForeignKey("users.id")),
+        Column("activity_type", String(40), nullable=False),
+        Column("reference_id", String(64)),
+        Column("entity_type", String(30)),
+        Column("status", String(10), nullable=False),
+        Column("metadata", JSON, nullable=False),
+        Column("created_at", DateTime),
+    )
+    src_pwn = Table("playing_with_neon", src_meta, Column("id", Integer, primary_key=True), Column("name", Text))
+    src_meta.create_all(src_eng)
+
+    # Target uses full f1a2b3c4d5e6 schema (including users.is_demo server_default=0,
+    # users.last_activity_at, rate_limits, and public_workspace_* tables) + bootstrap row.
+    dst_meta = MetaData()
+    dst_users = Table(
+        "users", dst_meta,
+        Column("id", Integer, primary_key=True),
+        Column("email", String(255), unique=True, nullable=False),
+        Column("full_name", String(120)),
+        Column("password_hash", Text, nullable=False),
+        Column("is_active", Boolean, nullable=False),
+        Column("role", String(10), nullable=False),
+        Column("is_demo", Boolean, nullable=False, server_default=text("0")),
+        Column("last_activity_at", DateTime, nullable=True),
+        Column("settings", JSON, nullable=False),
+        Column("created_at", DateTime),
+        Column("updated_at", DateTime),
+    )
+    Table(
+        "model_versions", dst_meta,
+        Column("id", Integer, primary_key=True),
+        Column("model_name", String(120), nullable=False),
+        Column("model_version", String(40), nullable=False),
+        Column("artifact_filename", String(255), nullable=False),
+        Column("artifact_checksum", String(64), unique=True, nullable=False),
+        Column("threshold", Double, nullable=False),
+        Column("metadata", JSON, nullable=False),
+        Column("created_at", DateTime),
+        Column("sklearn_version", String(20)),
+        Column("last_verified_at", DateTime),
+        Column("last_verification_status", String(20)),
+    )
+    Table("bulk_uploads", dst_meta, Column("id", Integer, primary_key=True), Column("user_id", Integer))
+    Table("predictions", dst_meta, Column("id", Integer, primary_key=True), Column("user_id", Integer))
+    Table("prediction_outcomes", dst_meta, Column("id", Integer, primary_key=True))
+    Table("watchlist_entries", dst_meta, Column("id", Integer, primary_key=True))
+    Table("anomaly_reviews", dst_meta, Column("id", Integer, primary_key=True))
+    Table("customer_data_disputes", dst_meta, Column("id", Integer, primary_key=True))
+    Table(
+        "audit_logs", dst_meta,
+        Column("id", Integer, primary_key=True),
+        Column("user_id", Integer, ForeignKey("users.id")),
+        Column("activity_type", String(40), nullable=False),
+        Column("reference_id", String(64)),
+        Column("entity_type", String(30)),
+        Column("status", String(10), nullable=False),
+        Column("metadata", JSON, nullable=False),
+        Column("created_at", DateTime),
+    )
+    Table("rate_limits", dst_meta, Column("bucket_key", String(128), primary_key=True), Column("window_start", DateTime, primary_key=True))
+    Table("public_workspace_ownership_backup", dst_meta, Column("id", Integer, primary_key=True))
+    Table("public_workspace_watchlist_archive", dst_meta, Column("original_id", Integer, primary_key=True))
+    Table("public_workspace_anomaly_archive", dst_meta, Column("original_id", Integer, primary_key=True))
+    dst_meta.create_all(dst_eng)
+    with dst_eng.begin() as dc:
+        dc.execute(
+            dst_users.insert(),
+            [{
+                "id": 1,
+                "email": "public-workspace@nextpay.local",
+                "full_name": "NextPay Public Workspace",
+                "password_hash": "!public-workspace-no-login!",
+                "is_active": True,
+                "role": "USER",
+                "is_demo": False,
+                "settings": {},
+                "created_at": datetime(2026, 12, 5, tzinfo=timezone.utc),
+                "updated_at": datetime(2026, 12, 5, tzinfo=timezone.utc),
+            }],
+        )
+
+    with src_eng.begin() as sc:
+        sc.execute(src_users.insert(), [
+            e6_user_row,
+            {**e6_user_row, "id": 2, "email": "user2@gmail.com", "full_name": "User Two"},
+        ])
+        sc.execute(src_mv.insert(), [{
+            "id": 1, "model_name": "Random Forest + SMOTENC", "model_version": "1.0.0",
+            "artifact_filename": "m.pkl", "artifact_checksum": "b" * 64, "threshold": 0.5,
+            "metadata": {"accuracy": 0.782}, "created_at": datetime(2026, 11, 26, 20, 28, 46, tzinfo=timezone.utc),
+            "sklearn_version": "1.8.0", "last_verified_at": None, "last_verification_status": "VERIFIED",
+        }])
+        sc.execute(src_audits.insert(), [
+            {"id": 1, "user_id": 1, "activity_type": "LOGIN", "reference_id": None, "entity_type": None, "status": "SUCCESS", "metadata": {"n": 1}, "created_at": datetime(2026, 11, 27, tzinfo=timezone.utc)},
+            {"id": 2, "user_id": 2, "activity_type": "LOGIN", "reference_id": None, "entity_type": None, "status": "SUCCESS", "metadata": {"n": 2}, "created_at": datetime(2026, 11, 28, tzinfo=timezone.utc)},
+            {"id": 3, "user_id": None, "activity_type": "MODEL_INTEGRITY_VERIFIED", "reference_id": "1", "entity_type": None, "status": "SUCCESS", "metadata": {"status": "VERIFIED"}, "created_at": datetime(2026, 11, 29, tzinfo=timezone.utc)},
+        ])
+        sc.execute(src_pwn.insert(), [{"id": 1, "name": "neon-sample"}])
+
+    transferred = mod.transfer_data(src_eng, dst_eng, replace_bootstrap=True)
+    assert transferred["users"] == 2
+    assert transferred["model_versions"] == 1
+    assert transferred["audit_logs"] == 3
+    assert "playing_with_neon" not in transferred
+
+    issues = mod.verify_parity(src_eng, dst_eng)
+    assert issues == []
+
+    with dst_eng.connect() as dc:
+        d_users = dc.execute(select(User.__table__).order_by(User.__table__.c.id)).mappings().all()
+        assert [(u["id"], u["email"], bool(u["is_demo"]), u["last_activity_at"]) for u in d_users] == [
+            (1, "user1@gmail.com", False, None),
+            (2, "user2@gmail.com", False, None),
+            (3, "public-workspace@nextpay.local", False, None),
+        ]
+        # Verify playing_with_neon was not created in target
+        tbls = dc.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).scalars().all()
+        assert "playing_with_neon" not in tbls
+
+        # Verify verify_parity catches unexpected non-default is_demo value on transferred row
+        dc.execute(User.__table__.update().where(User.__table__.c.id == 1).values(is_demo=True))
+        dc.commit()
+
+    bad_issues = mod.verify_parity(src_eng, dst_eng)
+    assert any("target-only 'is_demo'" in msg for msg in bad_issues)
+
+    src_eng.dispose()
+    dst_eng.dispose()
+
+
