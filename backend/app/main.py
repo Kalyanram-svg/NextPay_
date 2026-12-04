@@ -24,7 +24,12 @@ async def lifespan(app: FastAPI):
     yield
 
 
-app = FastAPI(title="NextPay API", version=get_settings().APP_VERSION, lifespan=lifespan)
+app = FastAPI(
+    title="NextPay API",
+    version=get_settings().APP_VERSION,
+    lifespan=lifespan,
+    telemetry={"tracing": False, "metrics": False, "logs": False},
+)
 
 app.add_middleware(PublicSecurityMiddleware)
 app.add_middleware(
