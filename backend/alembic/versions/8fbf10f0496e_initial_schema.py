@@ -6,12 +6,33 @@ Create Date: 2026-11-18 06:50:05.941233
 """
 from alembic import op
 import sqlalchemy as sa
-from sqlalchemy.dialects import postgresql
+from sqlalchemy.dialects import mysql, postgresql
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
 
 revision = '8fbf10f0496e'
 down_revision = None
 branch_labels = None
 depends_on = None
+
+
+class _utcnow_sql(FunctionElement):
+    type = sa.DateTime(timezone=True)
+    inherit_cache = True
+
+
+@compiles(_utcnow_sql, 'postgresql')
+def _compile_pg(element, compiler, **kw):
+    return 'now()'
+
+
+@compiles(_utcnow_sql, 'mysql')
+def _compile_mysql(element, compiler, **kw):
+    return 'CURRENT_TIMESTAMP(6)'
+
+
+JSON_TYPE = sa.JSON().with_variant(postgresql.JSONB(astext_type=sa.Text()), 'postgresql')
+UTC_DT = sa.DateTime(timezone=True).with_variant(mysql.DATETIME(fsp=6), 'mysql')
 
 
 def upgrade():
@@ -22,9 +43,9 @@ def upgrade():
     sa.Column('model_version', sa.String(length=40), nullable=False),
     sa.Column('artifact_filename', sa.String(length=255), nullable=False),
     sa.Column('artifact_checksum', sa.String(length=64), nullable=False),
-    sa.Column('threshold', sa.Float(), nullable=False),
-    sa.Column('metadata', postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.Column('threshold', sa.Double(), nullable=False),
+    sa.Column('metadata', JSON_TYPE, nullable=False),
+    sa.Column('created_at', UTC_DT, server_default=_utcnow_sql(), nullable=False),
     sa.PrimaryKeyConstraint('id'),
     sa.UniqueConstraint('artifact_checksum')
     )
@@ -34,9 +55,9 @@ def upgrade():
     sa.Column('full_name', sa.String(length=120), nullable=True),
     sa.Column('password_hash', sa.Text(), nullable=False),
     sa.Column('is_active', sa.Boolean(), nullable=False),
-    sa.Column('settings', postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-    sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.Column('settings', JSON_TYPE, nullable=False),
+    sa.Column('created_at', UTC_DT, server_default=_utcnow_sql(), nullable=False),
+    sa.Column('updated_at', UTC_DT, server_default=_utcnow_sql(), nullable=False),
     sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_users_email'), 'users', ['email'], unique=True)
@@ -45,8 +66,8 @@ def upgrade():
     sa.Column('user_id', sa.Integer(), nullable=True),
     sa.Column('activity_type', sa.String(length=40), nullable=False),
     sa.Column('reference_id', sa.String(length=64), nullable=True),
-    sa.Column('metadata', postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.Column('metadata', JSON_TYPE, nullable=False),
+    sa.Column('created_at', UTC_DT, server_default=_utcnow_sql(), nullable=False),
     sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='SET NULL'),
     sa.PrimaryKeyConstraint('id')
     )
@@ -63,8 +84,8 @@ def upgrade():
     sa.Column('default_count', sa.Integer(), nullable=False),
     sa.Column('non_default_count', sa.Integer(), nullable=False),
     sa.Column('processing_status', sa.String(length=20), nullable=False),
-    sa.Column('error_rows', postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.Column('error_rows', JSON_TYPE, nullable=False),
+    sa.Column('created_at', UTC_DT, server_default=_utcnow_sql(), nullable=False),
     sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
     sa.PrimaryKeyConstraint('id')
     )
@@ -73,16 +94,16 @@ def upgrade():
     sa.Column('id', sa.Integer(), nullable=False),
     sa.Column('user_id', sa.Integer(), nullable=False),
     sa.Column('customer_reference', sa.String(length=64), nullable=False),
-    sa.Column('original_input_data', postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-    sa.Column('engineered_features', postgresql.JSONB(astext_type=sa.Text()), nullable=False),
-    sa.Column('explanation', postgresql.JSONB(astext_type=sa.Text()), nullable=True),
-    sa.Column('default_probability', sa.Float(), nullable=False),
+    sa.Column('original_input_data', JSON_TYPE, nullable=False),
+    sa.Column('engineered_features', JSON_TYPE, nullable=False),
+    sa.Column('explanation', JSON_TYPE, nullable=True),
+    sa.Column('default_probability', sa.Double(), nullable=False),
     sa.Column('predicted_class', sa.Integer(), nullable=False),
     sa.Column('risk_category', sa.String(length=10), nullable=False),
-    sa.Column('threshold_used', sa.Float(), nullable=False),
+    sa.Column('threshold_used', sa.Double(), nullable=False),
     sa.Column('model_version_id', sa.Integer(), nullable=False),
     sa.Column('bulk_upload_id', sa.Integer(), nullable=True),
-    sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+    sa.Column('created_at', UTC_DT, server_default=_utcnow_sql(), nullable=False),
     sa.ForeignKeyConstraint(['bulk_upload_id'], ['bulk_uploads.id'], ondelete='CASCADE'),
     sa.ForeignKeyConstraint(['model_version_id'], ['model_versions.id'], ),
     sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),

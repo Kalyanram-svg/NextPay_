@@ -26,17 +26,19 @@ _cache: dict = {}
 
 
 def check_database(db: Session) -> dict:
+    dialect = getattr(getattr(db, "bind", None), "dialect", None)
+    label = "TiDB (MySQL)" if dialect and dialect.name == "mysql" else "PostgreSQL"
     try:
         db.execute(text("SELECT 1"))
     except Exception:
         db.rollback()
-        return {"status": "DISCONNECTED", "message": "Cannot connect to PostgreSQL.", "migration_revision": None}
+        return {"status": "DISCONNECTED", "message": f"Cannot connect to {label}.", "migration_revision": None}
     try:
         rev = db.execute(text("SELECT version_num FROM alembic_version")).scalar()
     except Exception:
         db.rollback()
         rev = None
-    return {"status": "CONNECTED", "message": "PostgreSQL is reachable.", "migration_revision": rev}
+    return {"status": "CONNECTED", "message": f"{label} is reachable.", "migration_revision": rev}
 
 
 def check_prediction_service(model) -> dict:

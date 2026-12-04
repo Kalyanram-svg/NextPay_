@@ -9,11 +9,32 @@ Revises: d5e7a9c1b3f4
 """
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy.dialects import mysql
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
 
 revision = "e6f8a0b2c4d6"
 down_revision = "d5e7a9c1b3f4"
 branch_labels = None
 depends_on = None
+
+
+class _utcnow_sql(FunctionElement):
+    type = sa.DateTime(timezone=True)
+    inherit_cache = True
+
+
+@compiles(_utcnow_sql, "postgresql")
+def _compile_pg(element, compiler, **kw):
+    return "now()"
+
+
+@compiles(_utcnow_sql, "mysql")
+def _compile_mysql(element, compiler, **kw):
+    return "CURRENT_TIMESTAMP(6)"
+
+
+UTC_DT = sa.DateTime(timezone=True).with_variant(mysql.DATETIME(fsp=6), "mysql")
 
 
 def upgrade():
@@ -24,17 +45,17 @@ def upgrade():
         sa.Column("prediction_id", sa.Integer(), sa.ForeignKey("predictions.id", ondelete="CASCADE"), nullable=True),
         sa.Column("customer_reference", sa.String(64), nullable=False),
         sa.Column("disputed_field", sa.String(30), nullable=False),
-        sa.Column("original_value", sa.Float(), nullable=False),
-        sa.Column("reported_value", sa.Float(), nullable=False),
+        sa.Column("original_value", sa.Double(), nullable=False),
+        sa.Column("reported_value", sa.Double(), nullable=False),
         sa.Column("dispute_category", sa.String(60), nullable=False),
         sa.Column("description", sa.Text(), nullable=False),
         sa.Column("status", sa.String(20), server_default="Received", nullable=False),
         sa.Column("review_notes", sa.Text(), nullable=True),
-        sa.Column("verified_value", sa.Float(), nullable=True),
+        sa.Column("verified_value", sa.Double(), nullable=True),
         sa.Column("reviewed_by", sa.Integer(), sa.ForeignKey("users.id", ondelete="SET NULL"), nullable=True),
-        sa.Column("resolved_at", sa.DateTime(timezone=True), nullable=True),
-        sa.Column("created_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
-        sa.Column("updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column("resolved_at", UTC_DT, nullable=True),
+        sa.Column("created_at", UTC_DT, server_default=_utcnow_sql(), nullable=False),
+        sa.Column("updated_at", UTC_DT, server_default=_utcnow_sql(), nullable=False),
         sa.CheckConstraint(
             "status IN ('Received', 'Under Review', 'Resolved', 'Rejected')",
             name="ck_customer_data_disputes_status"

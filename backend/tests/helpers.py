@@ -1,5 +1,5 @@
 """Shared helpers for the enhancement tests (test database only)."""
-from datetime import datetime
+from datetime import datetime, timezone
 
 from sqlalchemy import text
 
@@ -15,5 +15,6 @@ def make_prediction(client, auth, ref, high=True, at: datetime | None = None) ->
 
 
 def set_created_at(prediction_id: int, at: datetime):
+    val = at.astimezone(timezone.utc).replace(tzinfo=None) if engine.dialect.name == "mysql" and at.tzinfo else at
     with engine.begin() as c:
-        c.execute(text("UPDATE predictions SET created_at = :t WHERE id = :i"), {"t": at, "i": prediction_id})
+        c.execute(text("UPDATE predictions SET created_at = :t WHERE id = :i"), {"t": val, "i": prediction_id})

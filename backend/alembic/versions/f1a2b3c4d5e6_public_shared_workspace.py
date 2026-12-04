@@ -17,6 +17,9 @@ import json
 
 from alembic import op
 import sqlalchemy as sa
+from sqlalchemy.dialects import mysql
+from sqlalchemy.ext.compiler import compiles
+from sqlalchemy.sql.functions import FunctionElement
 
 revision = "f1a2b3c4d5e6"
 down_revision = "f7a9b1c3d5e7"
@@ -38,6 +41,24 @@ OWNERSHIP_TARGETS = (
 )
 
 
+class _utcnow_sql(FunctionElement):
+    type = sa.DateTime(timezone=True)
+    inherit_cache = True
+
+
+@compiles(_utcnow_sql, "postgresql")
+def _compile_pg(element, compiler, **kw):
+    return "now()"
+
+
+@compiles(_utcnow_sql, "mysql")
+def _compile_mysql(element, compiler, **kw):
+    return "CURRENT_TIMESTAMP(6)"
+
+
+UTC_DT = sa.DateTime(timezone=True).with_variant(mysql.DATETIME(fsp=6), "mysql")
+
+
 def _create_backup_and_archive_tables():
     op.create_table(
         "public_workspace_ownership_backup",
@@ -46,7 +67,7 @@ def _create_backup_and_archive_tables():
         sa.Column("record_id", sa.Integer(), nullable=False),
         sa.Column("column_name", sa.String(32), nullable=False),
         sa.Column("original_user_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
-        sa.Column("migrated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column("migrated_at", UTC_DT, server_default=_utcnow_sql(), nullable=False),
         sa.UniqueConstraint("table_name", "record_id", "column_name", name="uq_pw_ownership_backup"),
     )
     op.create_index(
@@ -60,9 +81,9 @@ def _create_backup_and_archive_tables():
         sa.Column("original_id", sa.Integer(), primary_key=True),
         sa.Column("original_user_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
         sa.Column("customer_reference", sa.String(64), nullable=False),
-        sa.Column("original_created_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("original_created_at", UTC_DT, nullable=True),
         sa.Column("merged_into_id", sa.Integer(), nullable=False),
-        sa.Column("archived_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column("archived_at", UTC_DT, server_default=_utcnow_sql(), nullable=False),
     )
 
     op.create_table(
@@ -71,14 +92,15 @@ def _create_backup_and_archive_tables():
         sa.Column("original_user_id", sa.Integer(), sa.ForeignKey("users.id", ondelete="RESTRICT"), nullable=False),
         sa.Column("prediction_id", sa.Integer(), sa.ForeignKey("predictions.id", ondelete="CASCADE"), nullable=False),
         sa.Column("anomaly_key", sa.String(60), nullable=False),
-        sa.Column("original_reviewed_at", sa.DateTime(timezone=True), nullable=True),
+        sa.Column("original_reviewed_at", UTC_DT, nullable=True),
         sa.Column("merged_into_id", sa.Integer(), nullable=False),
-        sa.Column("archived_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False),
+        sa.Column("archived_at", UTC_DT, server_default=_utcnow_sql(), nullable=False),
     )
 
 
 def upgrade():
     conn = op.get_bind()
+    is_mysql = conn.dialect.name == "mysql"
 
     _create_backup_and_archive_tables()
 
@@ -92,53 +114,88 @@ def upgrade():
             sa.text("SELECT settings FROM users WHERE email = :email"),
             {"email": LEGACY_DEMO_EMAIL},
         ).scalar()
+        if isinstance(legacy_settings, str):
+            legacy_settings = json.loads(legacy_settings)
         settings_json = json.dumps(legacy_settings or {})
-        ws_id = conn.execute(
-            sa.text(
-                """
-                INSERT INTO users (email, full_name, password_hash, is_active, role, is_demo, settings)
-                VALUES (:email, :full_name, :password_hash, true, 'USER', false, CAST(:settings AS jsonb))
-                RETURNING id
-                """
-            ),
-            {
-                "email": WORKSPACE_EMAIL,
-                "full_name": "NextPay Public Workspace",
-                "password_hash": NON_LOGIN_HASH,
-                "settings": settings_json,
-            },
-        ).scalar()
+        if is_mysql:
+            conn.execute(
+                sa.text(
+                    """
+                    INSERT INTO users (email, full_name, password_hash, is_active, role, is_demo, settings)
+                    VALUES (:email, :full_name, :password_hash, 1, 'USER', 0, :settings)
+                    """
+                ),
+                {
+                    "email": WORKSPACE_EMAIL,
+                    "full_name": "NextPay Public Workspace",
+                    "password_hash": NON_LOGIN_HASH,
+                    "settings": settings_json,
+                },
+            )
+            ws_id = conn.execute(
+                sa.text("SELECT id FROM users WHERE email = :email"),
+                {"email": WORKSPACE_EMAIL},
+            ).scalar()
+        else:
+            ws_id = conn.execute(
+                sa.text(
+                    """
+                    INSERT INTO users (email, full_name, password_hash, is_active, role, is_demo, settings)
+                    VALUES (:email, :full_name, :password_hash, true, 'USER', false, CAST(:settings AS jsonb))
+                    RETURNING id
+                    """
+                ),
+                {
+                    "email": WORKSPACE_EMAIL,
+                    "full_name": "NextPay Public Workspace",
+                    "password_hash": NON_LOGIN_HASH,
+                    "settings": settings_json,
+                },
+            ).scalar()
 
     non_admin_user_ids = "SELECT id FROM users WHERE role = 'USER' AND id <> :ws_id"
 
     # 1. Losslessly archive overlapping watchlist_entries before consolidating active rows.
-    conn.execute(
-        sa.text(
-            f"""
-            WITH candidates AS (
+    watchlist_select = f"""
+        SELECT id, user_id, customer_reference, created_at, survivor_id
+        FROM (
+            SELECT id, user_id, customer_reference, created_at,
+                   FIRST_VALUE(id) OVER (
+                       PARTITION BY customer_reference
+                       ORDER BY prio ASC, id ASC
+                   ) AS survivor_id
+            FROM (
                 SELECT id, user_id, customer_reference, created_at,
                        CASE WHEN user_id = :ws_id THEN 0 ELSE 1 END AS prio
                 FROM watchlist_entries
                 WHERE user_id = :ws_id OR user_id IN ({non_admin_user_ids})
+            ) AS candidates
+        ) AS ranked
+        WHERE id <> survivor_id
+    """
+    if is_mysql:
+        conn.execute(
+            sa.text(
+                f"""
+                INSERT IGNORE INTO public_workspace_watchlist_archive
+                    (original_id, original_user_id, customer_reference, original_created_at, merged_into_id)
+                {watchlist_select}
+                """
             ),
-            ranked AS (
-                SELECT id, user_id, customer_reference, created_at,
-                       FIRST_VALUE(id) OVER (
-                           PARTITION BY customer_reference
-                           ORDER BY prio ASC, id ASC
-                       ) AS survivor_id
-                FROM candidates
-            )
-            INSERT INTO public_workspace_watchlist_archive
-                (original_id, original_user_id, customer_reference, original_created_at, merged_into_id)
-            SELECT id, user_id, customer_reference, created_at, survivor_id
-            FROM ranked
-            WHERE id <> survivor_id
-            ON CONFLICT (original_id) DO NOTHING
-            """
-        ),
-        {"ws_id": ws_id},
-    )
+            {"ws_id": ws_id},
+        )
+    else:
+        conn.execute(
+            sa.text(
+                f"""
+                INSERT INTO public_workspace_watchlist_archive
+                    (original_id, original_user_id, customer_reference, original_created_at, merged_into_id)
+                {watchlist_select}
+                ON CONFLICT (original_id) DO NOTHING
+                """
+            ),
+            {"ws_id": ws_id},
+        )
     conn.execute(
         sa.text(
             """
@@ -149,33 +206,46 @@ def upgrade():
     )
 
     # 2. Losslessly archive overlapping anomaly_reviews before consolidating active rows.
-    conn.execute(
-        sa.text(
-            f"""
-            WITH candidates AS (
+    anomaly_select = f"""
+        SELECT id, user_id, prediction_id, anomaly_key, reviewed_at, survivor_id
+        FROM (
+            SELECT id, user_id, prediction_id, anomaly_key, reviewed_at,
+                   FIRST_VALUE(id) OVER (
+                       PARTITION BY prediction_id, anomaly_key
+                       ORDER BY prio ASC, id ASC
+                   ) AS survivor_id
+            FROM (
                 SELECT id, user_id, prediction_id, anomaly_key, reviewed_at,
                        CASE WHEN user_id = :ws_id THEN 0 ELSE 1 END AS prio
                 FROM anomaly_reviews
                 WHERE user_id = :ws_id OR user_id IN ({non_admin_user_ids})
+            ) AS candidates
+        ) AS ranked
+        WHERE id <> survivor_id
+    """
+    if is_mysql:
+        conn.execute(
+            sa.text(
+                f"""
+                INSERT IGNORE INTO public_workspace_anomaly_archive
+                    (original_id, original_user_id, prediction_id, anomaly_key, original_reviewed_at, merged_into_id)
+                {anomaly_select}
+                """
             ),
-            ranked AS (
-                SELECT id, user_id, prediction_id, anomaly_key, reviewed_at,
-                       FIRST_VALUE(id) OVER (
-                           PARTITION BY prediction_id, anomaly_key
-                           ORDER BY prio ASC, id ASC
-                       ) AS survivor_id
-                FROM candidates
-            )
-            INSERT INTO public_workspace_anomaly_archive
-                (original_id, original_user_id, prediction_id, anomaly_key, original_reviewed_at, merged_into_id)
-            SELECT id, user_id, prediction_id, anomaly_key, reviewed_at, survivor_id
-            FROM ranked
-            WHERE id <> survivor_id
-            ON CONFLICT (original_id) DO NOTHING
-            """
-        ),
-        {"ws_id": ws_id},
-    )
+            {"ws_id": ws_id},
+        )
+    else:
+        conn.execute(
+            sa.text(
+                f"""
+                INSERT INTO public_workspace_anomaly_archive
+                    (original_id, original_user_id, prediction_id, anomaly_key, original_reviewed_at, merged_into_id)
+                {anomaly_select}
+                ON CONFLICT (original_id) DO NOTHING
+                """
+            ),
+            {"ws_id": ws_id},
+        )
     conn.execute(
         sa.text(
             """
@@ -187,19 +257,33 @@ def upgrade():
 
     # 3. Record original ownership for all active rows, then reassign to the shared workspace.
     for table, col in OWNERSHIP_TARGETS:
-        conn.execute(
-            sa.text(
-                f"""
-                INSERT INTO public_workspace_ownership_backup
-                    (table_name, record_id, column_name, original_user_id)
-                SELECT :table_name, id, :col_name, {col}
-                FROM {table}
-                WHERE {col} IN ({non_admin_user_ids})
-                ON CONFLICT (table_name, record_id, column_name) DO NOTHING
-                """
-            ),
-            {"table_name": table, "col_name": col, "ws_id": ws_id},
-        )
+        if is_mysql:
+            conn.execute(
+                sa.text(
+                    f"""
+                    INSERT IGNORE INTO public_workspace_ownership_backup
+                        (table_name, record_id, column_name, original_user_id)
+                    SELECT :table_name, id, :col_name, {col}
+                    FROM {table}
+                    WHERE {col} IN ({non_admin_user_ids})
+                    """
+                ),
+                {"table_name": table, "col_name": col, "ws_id": ws_id},
+            )
+        else:
+            conn.execute(
+                sa.text(
+                    f"""
+                    INSERT INTO public_workspace_ownership_backup
+                        (table_name, record_id, column_name, original_user_id)
+                    SELECT :table_name, id, :col_name, {col}
+                    FROM {table}
+                    WHERE {col} IN ({non_admin_user_ids})
+                    ON CONFLICT (table_name, record_id, column_name) DO NOTHING
+                    """
+                ),
+                {"table_name": table, "col_name": col, "ws_id": ws_id},
+            )
         conn.execute(
             sa.text(f"UPDATE {table} SET {col} = :ws_id WHERE {col} IN ({non_admin_user_ids})"),
             {"ws_id": ws_id},
@@ -208,73 +292,115 @@ def upgrade():
 
 def downgrade():
     conn = op.get_bind()
+    is_mysql = conn.dialect.name == "mysql"
     inspector = sa.inspect(conn)
     existing_tables = set(inspector.get_table_names())
 
     # 1. Restore original ownership mappings on all surviving active records.
     if "public_workspace_ownership_backup" in existing_tables:
         for table, col in OWNERSHIP_TARGETS:
-            conn.execute(
-                sa.text(
-                    f"""
-                    UPDATE {table} AS t
-                    SET {col} = b.original_user_id
-                    FROM public_workspace_ownership_backup AS b
-                    WHERE b.table_name = :table_name
-                      AND b.column_name = :col_name
-                      AND t.id = b.record_id
-                    """
-                ),
-                {"table_name": table, "col_name": col},
-            )
+            if is_mysql:
+                conn.execute(
+                    sa.text(
+                        f"""
+                        UPDATE {table} AS t
+                        JOIN public_workspace_ownership_backup AS b
+                          ON t.id = b.record_id
+                        SET t.{col} = b.original_user_id
+                        WHERE b.table_name = :table_name
+                          AND b.column_name = :col_name
+                        """
+                    ),
+                    {"table_name": table, "col_name": col},
+                )
+            else:
+                conn.execute(
+                    sa.text(
+                        f"""
+                        UPDATE {table} AS t
+                        SET {col} = b.original_user_id
+                        FROM public_workspace_ownership_backup AS b
+                        WHERE b.table_name = :table_name
+                          AND b.column_name = :col_name
+                          AND t.id = b.record_id
+                        """
+                    ),
+                    {"table_name": table, "col_name": col},
+                )
 
     # 2. Restore archived overlapping watchlist_entries with original ids, owners, and timestamps.
     if "public_workspace_watchlist_archive" in existing_tables:
-        conn.execute(
-            sa.text(
-                """
-                INSERT INTO watchlist_entries (id, user_id, customer_reference, created_at)
-                SELECT original_id, original_user_id, customer_reference, original_created_at
-                FROM public_workspace_watchlist_archive
-                ON CONFLICT (id) DO NOTHING
-                """
-            )
-        )
-        conn.execute(
-            sa.text(
-                """
-                SELECT setval(
-                    pg_get_serial_sequence('watchlist_entries', 'id'),
-                    COALESCE((SELECT MAX(id) FROM watchlist_entries), 1),
-                    (SELECT COUNT(*) > 0 FROM watchlist_entries)
+        if is_mysql:
+            conn.execute(
+                sa.text(
+                    """
+                    INSERT IGNORE INTO watchlist_entries (id, user_id, customer_reference, created_at)
+                    SELECT original_id, original_user_id, customer_reference, original_created_at
+                    FROM public_workspace_watchlist_archive
+                    """
                 )
-                """
             )
-        )
+            next_wl = int((conn.execute(sa.text("SELECT COALESCE(MAX(id), 0) FROM watchlist_entries")).scalar() or 0) + 1)
+            conn.execute(sa.text(f"ALTER TABLE watchlist_entries AUTO_INCREMENT = {next_wl}"))
+        else:
+            conn.execute(
+                sa.text(
+                    """
+                    INSERT INTO watchlist_entries (id, user_id, customer_reference, created_at)
+                    SELECT original_id, original_user_id, customer_reference, original_created_at
+                    FROM public_workspace_watchlist_archive
+                    ON CONFLICT (id) DO NOTHING
+                    """
+                )
+            )
+            conn.execute(
+                sa.text(
+                    """
+                    SELECT setval(
+                        pg_get_serial_sequence('watchlist_entries', 'id'),
+                        COALESCE((SELECT MAX(id) FROM watchlist_entries), 1),
+                        (SELECT COUNT(*) > 0 FROM watchlist_entries)
+                    )
+                    """
+                )
+            )
 
     # 3. Restore archived overlapping anomaly_reviews with original ids, owners, and timestamps.
     if "public_workspace_anomaly_archive" in existing_tables:
-        conn.execute(
-            sa.text(
-                """
-                INSERT INTO anomaly_reviews (id, user_id, prediction_id, anomaly_key, reviewed_at)
-                SELECT original_id, original_user_id, prediction_id, anomaly_key, original_reviewed_at
-                FROM public_workspace_anomaly_archive
-                ON CONFLICT (id) DO NOTHING
-                """
-            )
-        )
-        conn.execute(
-            sa.text(
-                """
-                SELECT setval(
-                    pg_get_serial_sequence('anomaly_reviews', 'id'),
-                    COALESCE((SELECT MAX(id) FROM anomaly_reviews), 1),
-                    (SELECT COUNT(*) > 0 FROM anomaly_reviews)
+        if is_mysql:
+            conn.execute(
+                sa.text(
+                    """
+                    INSERT IGNORE INTO anomaly_reviews (id, user_id, prediction_id, anomaly_key, reviewed_at)
+                    SELECT original_id, original_user_id, prediction_id, anomaly_key, original_reviewed_at
+                    FROM public_workspace_anomaly_archive
+                    """
                 )
-                """
             )
-        )
+            next_ar = int((conn.execute(sa.text("SELECT COALESCE(MAX(id), 0) FROM anomaly_reviews")).scalar() or 0) + 1)
+            conn.execute(sa.text(f"ALTER TABLE anomaly_reviews AUTO_INCREMENT = {next_ar}"))
+        else:
+            conn.execute(
+                sa.text(
+                    """
+                    INSERT INTO anomaly_reviews (id, user_id, prediction_id, anomaly_key, reviewed_at)
+                    SELECT original_id, original_user_id, prediction_id, anomaly_key, original_reviewed_at
+                    FROM public_workspace_anomaly_archive
+                    ON CONFLICT (id) DO NOTHING
+                    """
+                )
+            )
+            conn.execute(
+                sa.text(
+                    """
+                    SELECT setval(
+                        pg_get_serial_sequence('anomaly_reviews', 'id'),
+                        COALESCE((SELECT MAX(id) FROM anomaly_reviews), 1),
+                        (SELECT COUNT(*) > 0 FROM anomaly_reviews)
+                    )
+                    """
+                )
+            )
 
     # 4. Drop migration backup/archive tables.
     if "public_workspace_anomaly_archive" in existing_tables:

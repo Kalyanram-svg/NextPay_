@@ -1,4 +1,4 @@
-"""PostgreSQL-backed rate limiting and defensive HTTP security headers for NextPay API."""
+"""Database-backed rate limiting and defensive HTTP security headers for NextPay API."""
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -25,7 +25,7 @@ def _apply_security_headers(response) -> None:
 
 
 class PublicSecurityMiddleware(BaseHTTPMiddleware):
-    """Applies PostgreSQL-backed IP rate limiting and defensive HTTP security headers."""
+    """Applies database-backed IP rate limiting and defensive HTTP security headers."""
 
     async def dispatch(self, request: Request, call_next):
         settings = get_settings()

@@ -1,7 +1,7 @@
 """Shared public workspace identity for NextPay.
 
 Instead of per-visitor accounts or demo sessions, all public dashboard operations
-persist into a single shared workspace backed by PostgreSQL.
+persist into a single shared workspace backed by the configured SQL database.
 """
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError

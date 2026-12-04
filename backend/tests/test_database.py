@@ -10,5 +10,5 @@ def test_tables_indexes_and_foreign_keys():
     assert {"users", "model_versions", "bulk_uploads"} <= fks
     idx = {i["name"] for i in insp.get_indexes("predictions")}
     assert {"ix_predictions_user_created", "ix_predictions_user_risk"} <= idx
-    cols = {c["name"]: str(c["type"]) for c in insp.get_columns("predictions")}
-    assert cols["original_input_data"] == "JSONB"
+    cols = {c["name"]: str(c["type"]).upper() for c in insp.get_columns("predictions")}
+    assert cols["original_input_data"] in ("JSON", "JSONB")

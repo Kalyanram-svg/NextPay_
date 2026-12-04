@@ -1,4 +1,4 @@
-"""Test configuration: fail-safe connection to the local PostgreSQL test database (creditshield_test)."""
+"""Test configuration: fail-safe connection to the local test database (creditshield_test)."""
 import hmac
 import os
 from urllib.parse import unquote, urlsplit
@@ -10,6 +10,8 @@ def validate_test_database_url(database_url: str) -> None:
     database_name = unquote(parsed.path.rsplit("/", 1)[-1])
     if hostname == "neon.tech" or hostname.endswith(".neon.tech"):
         raise RuntimeError("Automated tests refuse to connect to a Neon database.")
+    if hostname == "tidbcloud.com" or hostname.endswith(".tidbcloud.com"):
+        raise RuntimeError("Automated tests refuse to connect to a TiDB Cloud database.")
     if not database_name.endswith("_test"):
         raise RuntimeError("Automated tests require a database name ending in _test.")
     if database_name != "creditshield_test" or hostname not in {"localhost", "127.0.0.1", "::1"}:
@@ -30,9 +32,9 @@ _EXPECTED_ENGINE_URL = make_url(_TEST_DATABASE_URL)
 
 def _validate_engine_url(actual: URL, expected: URL) -> None:
     target_ok = (
-        actual.username == "creditshield"
-        and actual.host in {"localhost", "127.0.0.1", "::1"}
+        actual.host in {"localhost", "127.0.0.1", "::1"}
         and actual.database == "creditshield_test"
+        and bool(actual.username)
         and bool(actual.password)
     )
     passwords_match = bool(actual.password and expected.password) and hmac.compare_digest(
@@ -82,16 +84,49 @@ SAMPLE = dict(LIMIT_BAL=80000, SEX=2, EDUCATION=2, MARRIAGE=1, AGE=31, PAY_0=2, 
 GOOD = {**SAMPLE, "PAY_0": -1, "PAY_2": -1, "PAY_6": 0, "BILL_AMT1": 12000, "PAY_AMT1": 12000}
 
 
+_EXTRA_TABLES = (
+    "rate_limits",
+    "public_workspace_anomaly_archive",
+    "public_workspace_watchlist_archive",
+    "public_workspace_ownership_backup",
+    "playing_with_neon",
+    "alembic_version",
+)
+
+_TRUNCATE_TABLES = (
+    "rate_limits",
+    "customer_data_disputes",
+    "watchlist_entries",
+    "anomaly_reviews",
+    "prediction_outcomes",
+    "predictions",
+    "bulk_uploads",
+    "audit_logs",
+    "users",
+)
+
+
 @pytest.fixture(scope="session", autouse=True)
 def schema():
     _validate_engine_url(engine.url, _EXPECTED_ENGINE_URL)
-    with engine.begin() as c:
-        c.execute(text(
-            "DROP TABLE IF EXISTS rate_limits, public_workspace_anomaly_archive, "
-            "public_workspace_watchlist_archive, public_workspace_ownership_backup, "
-            "playing_with_neon, alembic_version CASCADE"
-        ))
-    Base.metadata.drop_all(engine)
+    if engine.dialect.name == "mysql":
+        with engine.begin() as c:
+            c.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+            try:
+                for tbl in _EXTRA_TABLES:
+                    c.execute(text(f"DROP TABLE IF EXISTS `{tbl}`"))
+                for tbl in Base.metadata.tables:
+                    c.execute(text(f"DROP TABLE IF EXISTS `{tbl}`"))
+            finally:
+                c.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+    else:
+        with engine.begin() as c:
+            c.execute(text(
+                "DROP TABLE IF EXISTS rate_limits, public_workspace_anomaly_archive, "
+                "public_workspace_watchlist_archive, public_workspace_ownership_backup, "
+                "playing_with_neon, alembic_version CASCADE"
+            ))
+        Base.metadata.drop_all(engine)
     Base.metadata.create_all(engine)
     with engine.begin() as c:
         c.execute(text("CREATE TABLE alembic_version (version_num varchar(32) PRIMARY KEY)"))
@@ -101,11 +136,20 @@ def schema():
 
 @pytest.fixture(autouse=True)
 def clean_tables():
-    with engine.begin() as c:
-        c.execute(text(
-            "TRUNCATE rate_limits, customer_data_disputes, watchlist_entries, anomaly_reviews, "
-            "prediction_outcomes, predictions, bulk_uploads, audit_logs, users RESTART IDENTITY CASCADE"
-        ))
+    if engine.dialect.name == "mysql":
+        with engine.begin() as c:
+            c.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+            try:
+                for tbl in _TRUNCATE_TABLES:
+                    c.execute(text(f"TRUNCATE TABLE `{tbl}`"))
+            finally:
+                c.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+    else:
+        with engine.begin() as c:
+            c.execute(text(
+                "TRUNCATE rate_limits, customer_data_disputes, watchlist_entries, anomaly_reviews, "
+                "prediction_outcomes, predictions, bulk_uploads, audit_logs, users RESTART IDENTITY CASCADE"
+            ))
     yield
 
 

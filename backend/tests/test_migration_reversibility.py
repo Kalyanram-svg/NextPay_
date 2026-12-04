@@ -34,22 +34,51 @@ def _alembic_cfg() -> Config:
 
 
 def _drop_all_tables():
-    with engine.begin() as conn:
-        conn.execute(
-            text(
-                "DROP TABLE IF EXISTS rate_limits, public_workspace_anomaly_archive, "
-                "public_workspace_watchlist_archive, public_workspace_ownership_backup, "
-                "customer_data_disputes, watchlist_entries, anomaly_reviews, prediction_outcomes, "
-                "predictions, bulk_uploads, audit_logs, users, model_versions, alembic_version CASCADE"
-            )
-        )
+    tables = (
+        "rate_limits",
+        "public_workspace_anomaly_archive",
+        "public_workspace_watchlist_archive",
+        "public_workspace_ownership_backup",
+        "customer_data_disputes",
+        "watchlist_entries",
+        "anomaly_reviews",
+        "prediction_outcomes",
+        "predictions",
+        "bulk_uploads",
+        "audit_logs",
+        "users",
+        "model_versions",
+        "alembic_version",
+    )
+    if engine.dialect.name == "mysql":
+        with engine.begin() as conn:
+            conn.execute(text("SET FOREIGN_KEY_CHECKS = 0"))
+            try:
+                for tbl in tables:
+                    conn.execute(text(f"DROP TABLE IF EXISTS `{tbl}`"))
+            finally:
+                conn.execute(text("SET FOREIGN_KEY_CHECKS = 1"))
+    else:
+        with engine.begin() as conn:
+            conn.execute(text(f"DROP TABLE IF EXISTS {', '.join(tables)} CASCADE"))
+
+
+def _norm_ts(v):
+    if v is not None and v.tzinfo is None:
+        return v.replace(tzinfo=timezone.utc)
+    return v
+
+
+def _norm_json(v):
+    return json.loads(v) if isinstance(v, str) else v
 
 
 def _snapshot(conn) -> dict:
     return {
-        "users": conn.execute(
-            text("SELECT id, email, role, settings FROM users ORDER BY id")
-        ).fetchall(),
+        "users": [
+            (r[0], r[1], r[2], _norm_json(r[3]))
+            for r in conn.execute(text("SELECT id, email, role, settings FROM users ORDER BY id")).fetchall()
+        ],
         "bulk_uploads": conn.execute(
             text("SELECT id, user_id, file_name, total_records, valid_records FROM bulk_uploads ORDER BY id")
         ).fetchall(),
@@ -59,12 +88,14 @@ def _snapshot(conn) -> dict:
         "prediction_outcomes": conn.execute(
             text("SELECT id, prediction_id, outcome, note, updated_by FROM prediction_outcomes ORDER BY id")
         ).fetchall(),
-        "watchlist_entries": conn.execute(
-            text("SELECT id, user_id, customer_reference, created_at FROM watchlist_entries ORDER BY id")
-        ).fetchall(),
-        "anomaly_reviews": conn.execute(
-            text("SELECT id, user_id, prediction_id, anomaly_key, reviewed_at FROM anomaly_reviews ORDER BY id")
-        ).fetchall(),
+        "watchlist_entries": [
+            (r[0], r[1], r[2], _norm_ts(r[3]))
+            for r in conn.execute(text("SELECT id, user_id, customer_reference, created_at FROM watchlist_entries ORDER BY id")).fetchall()
+        ],
+        "anomaly_reviews": [
+            (r[0], r[1], r[2], r[3], _norm_ts(r[4]))
+            for r in conn.execute(text("SELECT id, user_id, prediction_id, anomaly_key, reviewed_at FROM anomaly_reviews ORDER BY id")).fetchall()
+        ],
         "customer_data_disputes": conn.execute(
             text("SELECT id, user_id, prediction_id, customer_reference, disputed_field, original_value, reported_value, status, reviewed_by FROM customer_data_disputes ORDER BY id")
         ).fetchall(),
@@ -72,6 +103,13 @@ def _snapshot(conn) -> dict:
             text("SELECT id, user_id, activity_type, reference_id, status FROM audit_logs ORDER BY id")
         ).fetchall(),
     }
+
+
+def _insert_and_get_id(conn, sql_pg: str, sql_my: str, params: dict | None = None) -> int:
+    if engine.dialect.name == "mysql":
+        res = conn.execute(text(sql_my), params or {})
+        return int(res.lastrowid)
+    return int(conn.execute(text(sql_pg), params or {}).scalar())
 
 
 def test_migration_chain_is_single_linear_head_and_reversible_to_e6():
@@ -127,73 +165,83 @@ def test_public_workspace_migration_upgrade_downgrade_reupgrade():
         t_a2 = datetime(2026, 11, 4, 16, 45, tzinfo=timezone.utc)
         t_a3 = datetime(2026, 11, 6, 11, 20, tzinfo=timezone.utc)
         t_aa = datetime(2026, 11, 7, 11, 0, tzinfo=timezone.utc)
+        bind_ts = lambda dt: dt.replace(tzinfo=None) if engine.dialect.name == "mysql" else dt  # noqa: E731
 
         with engine.begin() as conn:
-            mv_id = conn.execute(
-                text(
-                    "INSERT INTO model_versions (model_name, model_version, artifact_filename, artifact_checksum, threshold, metadata) "
-                    "VALUES ('Random Forest + SMOTENC', '1.0.0', 'credit_default_best_model_final.pkl', "
-                    "'ef00ea536cab988eaaddd66de61179ed5b93941a20d71c21df8b89a40de4ee0b', 0.5, '{}'::jsonb) RETURNING id"
-                )
-            ).scalar()
+            mv_id = _insert_and_get_id(
+                conn,
+                "INSERT INTO model_versions (model_name, model_version, artifact_filename, artifact_checksum, threshold, metadata) "
+                "VALUES ('Random Forest + SMOTENC', '1.0.0', 'credit_default_best_model_final.pkl', "
+                "'ef00ea536cab988eaaddd66de61179ed5b93941a20d71c21df8b89a40de4ee0b', 0.5, '{}'::jsonb) RETURNING id",
+                "INSERT INTO model_versions (model_name, model_version, artifact_filename, artifact_checksum, threshold, metadata) "
+                "VALUES ('Random Forest + SMOTENC', '1.0.0', 'credit_default_best_model_final.pkl', "
+                "'ef00ea536cab988eaaddd66de61179ed5b93941a20d71c21df8b89a40de4ee0b', 0.5, '{}')",
+            )
 
-            u1 = conn.execute(
-                text(
-                    "INSERT INTO users (email, full_name, password_hash, is_active, role, settings) "
-                    "VALUES ('nextpay-demo@local.invalid', 'NextPay Demo User', '!locked!', true, 'USER', "
-                    "CAST(:s AS jsonb)) RETURNING id"
-                ),
+            u1 = _insert_and_get_id(
+                conn,
+                "INSERT INTO users (email, full_name, password_hash, is_active, role, settings) "
+                "VALUES ('nextpay-demo@local.invalid', 'NextPay Demo User', '!locked!', true, 'USER', CAST(:s AS jsonb)) RETURNING id",
+                "INSERT INTO users (email, full_name, password_hash, is_active, role, settings) "
+                "VALUES ('nextpay-demo@local.invalid', 'NextPay Demo User', '!locked!', 1, 'USER', :s)",
                 {"s": json.dumps({"risk_low_max": 0.25, "risk_medium_max": 0.65})},
-            ).scalar()
-            u2 = conn.execute(
-                text(
-                    "INSERT INTO users (email, full_name, password_hash, is_active, role, settings) "
-                    "VALUES ('analyst.two@example.com', 'Analyst Two', '!locked!', true, 'USER', '{}'::jsonb) RETURNING id"
-                )
-            ).scalar()
-            admin_id = conn.execute(
-                text(
-                    "INSERT INTO users (email, full_name, password_hash, is_active, role, settings) "
-                    "VALUES ('admin@example.com', 'Admin User', '!locked!', true, 'ADMIN', '{}'::jsonb) RETURNING id"
-                )
-            ).scalar()
+            )
+            u2 = _insert_and_get_id(
+                conn,
+                "INSERT INTO users (email, full_name, password_hash, is_active, role, settings) "
+                "VALUES ('analyst.two@example.com', 'Analyst Two', '!locked!', true, 'USER', '{}'::jsonb) RETURNING id",
+                "INSERT INTO users (email, full_name, password_hash, is_active, role, settings) "
+                "VALUES ('analyst.two@example.com', 'Analyst Two', '!locked!', 1, 'USER', '{}')",
+            )
+            admin_id = _insert_and_get_id(
+                conn,
+                "INSERT INTO users (email, full_name, password_hash, is_active, role, settings) "
+                "VALUES ('admin@example.com', 'Admin User', '!locked!', true, 'ADMIN', '{}'::jsonb) RETURNING id",
+                "INSERT INTO users (email, full_name, password_hash, is_active, role, settings) "
+                "VALUES ('admin@example.com', 'Admin User', '!locked!', 1, 'ADMIN', '{}')",
+            )
 
-            bu1 = conn.execute(
-                text(
-                    "INSERT INTO bulk_uploads (user_id, file_name, total_records, valid_records, invalid_records, default_count, non_default_count, processing_status, error_rows) "
-                    "VALUES (:u, 'batch_u1.csv', 1, 1, 0, 1, 0, 'completed', '[]'::jsonb) RETURNING id"
-                ),
+            bu1 = _insert_and_get_id(
+                conn,
+                "INSERT INTO bulk_uploads (user_id, file_name, total_records, valid_records, invalid_records, default_count, non_default_count, processing_status, error_rows) "
+                "VALUES (:u, 'batch_u1.csv', 1, 1, 0, 1, 0, 'completed', '[]'::jsonb) RETURNING id",
+                "INSERT INTO bulk_uploads (user_id, file_name, total_records, valid_records, invalid_records, default_count, non_default_count, processing_status, error_rows) "
+                "VALUES (:u, 'batch_u1.csv', 1, 1, 0, 1, 0, 'completed', '[]')",
                 {"u": u1},
-            ).scalar()
-            bu2 = conn.execute(
-                text(
-                    "INSERT INTO bulk_uploads (user_id, file_name, total_records, valid_records, invalid_records, default_count, non_default_count, processing_status, error_rows) "
-                    "VALUES (:u, 'batch_u2.csv', 1, 1, 0, 0, 1, 'completed', '[]'::jsonb) RETURNING id"
-                ),
+            )
+            bu2 = _insert_and_get_id(
+                conn,
+                "INSERT INTO bulk_uploads (user_id, file_name, total_records, valid_records, invalid_records, default_count, non_default_count, processing_status, error_rows) "
+                "VALUES (:u, 'batch_u2.csv', 1, 1, 0, 0, 1, 'completed', '[]'::jsonb) RETURNING id",
+                "INSERT INTO bulk_uploads (user_id, file_name, total_records, valid_records, invalid_records, default_count, non_default_count, processing_status, error_rows) "
+                "VALUES (:u, 'batch_u2.csv', 1, 1, 0, 0, 1, 'completed', '[]')",
                 {"u": u2},
-            ).scalar()
+            )
 
-            p1 = conn.execute(
-                text(
-                    "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id, bulk_upload_id) "
-                    "VALUES (:u, 'CUST-SHARED-1', '{\"LIMIT_BAL\": 50000}'::jsonb, '{}'::jsonb, NULL, 0.81, 1, 'High', 0.5, :mv, :bu) RETURNING id"
-                ),
+            p1 = _insert_and_get_id(
+                conn,
+                "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id, bulk_upload_id) "
+                "VALUES (:u, 'CUST-SHARED-1', '{\"LIMIT_BAL\": 50000}'::jsonb, '{}'::jsonb, NULL, 0.81, 1, 'High', 0.5, :mv, :bu) RETURNING id",
+                "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id, bulk_upload_id) "
+                "VALUES (:u, 'CUST-SHARED-1', '{\"LIMIT_BAL\": 50000}', '{}', NULL, 0.81, 1, 'High', 0.5, :mv, :bu)",
                 {"u": u1, "mv": mv_id, "bu": bu1},
-            ).scalar()
-            p2 = conn.execute(
-                text(
-                    "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id, bulk_upload_id) "
-                    "VALUES (:u, 'CUST-SHARED-2', '{\"LIMIT_BAL\": 80000}'::jsonb, '{}'::jsonb, NULL, 0.14, 0, 'Low', 0.5, :mv, :bu) RETURNING id"
-                ),
+            )
+            p2 = _insert_and_get_id(
+                conn,
+                "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id, bulk_upload_id) "
+                "VALUES (:u, 'CUST-SHARED-2', '{\"LIMIT_BAL\": 80000}'::jsonb, '{}'::jsonb, NULL, 0.14, 0, 'Low', 0.5, :mv, :bu) RETURNING id",
+                "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id, bulk_upload_id) "
+                "VALUES (:u, 'CUST-SHARED-2', '{\"LIMIT_BAL\": 80000}', '{}', NULL, 0.14, 0, 'Low', 0.5, :mv, :bu)",
                 {"u": u2, "mv": mv_id, "bu": bu2},
-            ).scalar()
-            p_admin = conn.execute(
-                text(
-                    "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id) "
-                    "VALUES (:u, 'ADM-CUST-1', '{\"LIMIT_BAL\": 120000}'::jsonb, '{}'::jsonb, NULL, 0.55, 1, 'Medium', 0.5, :mv) RETURNING id"
-                ),
+            )
+            p_admin = _insert_and_get_id(
+                conn,
+                "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id) "
+                "VALUES (:u, 'ADM-CUST-1', '{\"LIMIT_BAL\": 120000}'::jsonb, '{}'::jsonb, NULL, 0.55, 1, 'Medium', 0.5, :mv) RETURNING id",
+                "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id) "
+                "VALUES (:u, 'ADM-CUST-1', '{\"LIMIT_BAL\": 120000}', '{}', NULL, 0.55, 1, 'Medium', 0.5, :mv)",
                 {"u": admin_id, "mv": mv_id},
-            ).scalar()
+            )
 
             conn.execute(
                 text("INSERT INTO prediction_outcomes (prediction_id, outcome, note, updated_by) VALUES (:p, 'DEFAULTED', 'Confirmed default', :u)"),
@@ -205,39 +253,47 @@ def test_public_workspace_migration_upgrade_downgrade_reupgrade():
             )
 
             # Overlapping watchlist rows (u1 and u2 both bookmarked CUST-SHARED-1 at different times).
-            w1 = conn.execute(
-                text("INSERT INTO watchlist_entries (user_id, customer_reference, created_at) VALUES (:u, 'CUST-SHARED-1', :ts) RETURNING id"),
-                {"u": u1, "ts": t_w1},
-            ).scalar()
-            w2 = conn.execute(
-                text("INSERT INTO watchlist_entries (user_id, customer_reference, created_at) VALUES (:u, 'CUST-SHARED-1', :ts) RETURNING id"),
-                {"u": u2, "ts": t_w2},
-            ).scalar()
+            w1 = _insert_and_get_id(
+                conn,
+                "INSERT INTO watchlist_entries (user_id, customer_reference, created_at) VALUES (:u, 'CUST-SHARED-1', :ts) RETURNING id",
+                "INSERT INTO watchlist_entries (user_id, customer_reference, created_at) VALUES (:u, 'CUST-SHARED-1', :ts)",
+                {"u": u1, "ts": bind_ts(t_w1)},
+            )
+            w2 = _insert_and_get_id(
+                conn,
+                "INSERT INTO watchlist_entries (user_id, customer_reference, created_at) VALUES (:u, 'CUST-SHARED-1', :ts) RETURNING id",
+                "INSERT INTO watchlist_entries (user_id, customer_reference, created_at) VALUES (:u, 'CUST-SHARED-1', :ts)",
+                {"u": u2, "ts": bind_ts(t_w2)},
+            )
             conn.execute(
                 text("INSERT INTO watchlist_entries (user_id, customer_reference, created_at) VALUES (:u, 'CUST-SHARED-2', :ts)"),
-                {"u": u2, "ts": t_w3},
+                {"u": u2, "ts": bind_ts(t_w3)},
             )
             conn.execute(
                 text("INSERT INTO watchlist_entries (user_id, customer_reference, created_at) VALUES (:u, 'ADM-CUST-1', :ts)"),
-                {"u": admin_id, "ts": t_wa},
+                {"u": admin_id, "ts": bind_ts(t_wa)},
             )
 
             # Overlapping anomaly review rows (u1 and u2 both reviewed BILL_INCREASE:May on p1).
-            ar1 = conn.execute(
-                text("INSERT INTO anomaly_reviews (user_id, prediction_id, anomaly_key, reviewed_at) VALUES (:u, :p, 'BILL_INCREASE:May', :ts) RETURNING id"),
-                {"u": u1, "p": p1, "ts": t_a1},
-            ).scalar()
-            ar2 = conn.execute(
-                text("INSERT INTO anomaly_reviews (user_id, prediction_id, anomaly_key, reviewed_at) VALUES (:u, :p, 'BILL_INCREASE:May', :ts) RETURNING id"),
-                {"u": u2, "p": p1, "ts": t_a2},
-            ).scalar()
+            ar1 = _insert_and_get_id(
+                conn,
+                "INSERT INTO anomaly_reviews (user_id, prediction_id, anomaly_key, reviewed_at) VALUES (:u, :p, 'BILL_INCREASE:May', :ts) RETURNING id",
+                "INSERT INTO anomaly_reviews (user_id, prediction_id, anomaly_key, reviewed_at) VALUES (:u, :p, 'BILL_INCREASE:May', :ts)",
+                {"u": u1, "p": p1, "ts": bind_ts(t_a1)},
+            )
+            ar2 = _insert_and_get_id(
+                conn,
+                "INSERT INTO anomaly_reviews (user_id, prediction_id, anomaly_key, reviewed_at) VALUES (:u, :p, 'BILL_INCREASE:May', :ts) RETURNING id",
+                "INSERT INTO anomaly_reviews (user_id, prediction_id, anomaly_key, reviewed_at) VALUES (:u, :p, 'BILL_INCREASE:May', :ts)",
+                {"u": u2, "p": p1, "ts": bind_ts(t_a2)},
+            )
             conn.execute(
                 text("INSERT INTO anomaly_reviews (user_id, prediction_id, anomaly_key, reviewed_at) VALUES (:u, :p, 'ZERO_PAYMENT:Sep', :ts)"),
-                {"u": u2, "p": p2, "ts": t_a3},
+                {"u": u2, "p": p2, "ts": bind_ts(t_a3)},
             )
             conn.execute(
                 text("INSERT INTO anomaly_reviews (user_id, prediction_id, anomaly_key, reviewed_at) VALUES (:u, :p, 'REPEATED_DELAYS', :ts)"),
-                {"u": admin_id, "p": p_admin, "ts": t_aa},
+                {"u": admin_id, "p": p_admin, "ts": bind_ts(t_aa)},
             )
 
             conn.execute(
@@ -262,9 +318,9 @@ def test_public_workspace_migration_upgrade_downgrade_reupgrade():
                 {"u": admin_id, "p": p_admin, "rev": admin_id},
             )
 
-            conn.execute(text("INSERT INTO audit_logs (user_id, activity_type, reference_id, metadata, status) VALUES (:u, 'PREDICTION_CREATED', 'CUST-SHARED-1', '{}'::jsonb, 'SUCCESS')"), {"u": u1})
-            conn.execute(text("INSERT INTO audit_logs (user_id, activity_type, reference_id, metadata, status) VALUES (:u, 'DISPUTE_RAISED', 'DSP-0002', '{}'::jsonb, 'SUCCESS')"), {"u": u2})
-            conn.execute(text("INSERT INTO audit_logs (user_id, activity_type, reference_id, metadata, status) VALUES (NULL, 'MODEL_INTEGRITY_VERIFIED', NULL, '{}'::jsonb, 'SUCCESS')"))
+            conn.execute(text("INSERT INTO audit_logs (user_id, activity_type, reference_id, metadata, status) VALUES (:u, 'PREDICTION_CREATED', 'CUST-SHARED-1', '{}', 'SUCCESS')"), {"u": u1})
+            conn.execute(text("INSERT INTO audit_logs (user_id, activity_type, reference_id, metadata, status) VALUES (:u, 'DISPUTE_RAISED', 'DSP-0002', '{}', 'SUCCESS')"), {"u": u2})
+            conn.execute(text("INSERT INTO audit_logs (user_id, activity_type, reference_id, metadata, status) VALUES (NULL, 'MODEL_INTEGRITY_VERIFIED', NULL, '{}', 'SUCCESS')"))
 
         with engine.connect() as conn:
             before = _snapshot(conn)
@@ -278,8 +334,8 @@ def test_public_workspace_migration_upgrade_downgrade_reupgrade():
             ws_row = conn.execute(
                 text("SELECT is_demo, settings FROM users WHERE id = :w"), {"w": ws_id}
             ).one()
-            assert ws_row[0] is False
-            assert ws_row[1] == {"risk_low_max": 0.25, "risk_medium_max": 0.65}
+            assert ws_row[0] in (False, 0)
+            assert _norm_json(ws_row[1]) == {"risk_low_max": 0.25, "risk_medium_max": 0.65}
 
             after_up = _snapshot(conn)
             # Users: 3 originals preserved + 1 workspace user; audit_logs: 100% untouched.
@@ -303,23 +359,29 @@ def test_public_workspace_migration_upgrade_downgrade_reupgrade():
 
             # Watchlist: 2 shared + 1 admin active; overlapping w2 preserved losslessly in archive.
             assert len(after_up["watchlist_entries"]) == 3
-            wl_archive = conn.execute(
-                text("SELECT original_id, original_user_id, customer_reference, original_created_at, merged_into_id FROM public_workspace_watchlist_archive")
-            ).fetchall()
+            wl_archive = [
+                (r[0], r[1], r[2], _norm_ts(r[3]), r[4])
+                for r in conn.execute(
+                    text("SELECT original_id, original_user_id, customer_reference, original_created_at, merged_into_id FROM public_workspace_watchlist_archive")
+                ).fetchall()
+            ]
             assert wl_archive == [(w2, u2, "CUST-SHARED-1", t_w2, w1)]
 
             # Anomaly reviews: 2 shared + 1 admin active; overlapping ar2 preserved losslessly in archive.
             assert len(after_up["anomaly_reviews"]) == 3
-            ar_archive = conn.execute(
-                text("SELECT original_id, original_user_id, prediction_id, anomaly_key, original_reviewed_at, merged_into_id FROM public_workspace_anomaly_archive")
-            ).fetchall()
+            ar_archive = [
+                (r[0], r[1], r[2], r[3], _norm_ts(r[4]), r[5])
+                for r in conn.execute(
+                    text("SELECT original_id, original_user_id, prediction_id, anomaly_key, original_reviewed_at, merged_into_id FROM public_workspace_anomaly_archive")
+                ).fetchall()
+            ]
             assert ar_archive == [(ar2, u2, p1, "BILL_INCREASE:May", t_a2, ar1)]
 
         # ---- 2. DOWNGRADE (must restore exact pre-workspace state at f7a9b1c3d5e7) ----
         command.downgrade(cfg, "f7a9b1c3d5e7")
         with engine.connect() as conn:
             assert conn.execute(text("SELECT version_num FROM alembic_version")).scalar() == "f7a9b1c3d5e7"
-            tables = set(conn.execute(text("SELECT tablename FROM pg_tables WHERE schemaname = 'public'")).scalars().all())
+            tables = set(inspect(conn).get_table_names())
             assert "rate_limits" in tables
             assert "public_workspace_ownership_backup" not in tables
             assert "public_workspace_watchlist_archive" not in tables
@@ -357,39 +419,44 @@ def test_downgrade_preserves_new_workspace_records_while_restoring_originals():
         command.upgrade(cfg, "f7a9b1c3d5e7")
 
         with engine.begin() as conn:
-            mv_id = conn.execute(
-                text(
-                    "INSERT INTO model_versions (model_name, model_version, artifact_filename, artifact_checksum, threshold, metadata) "
-                    "VALUES ('Random Forest + SMOTENC', '1.0.0', 'credit_default_best_model_final.pkl', "
-                    "'ef00ea536cab988eaaddd66de61179ed5b93941a20d71c21df8b89a40de4ee0b', 0.5, '{}'::jsonb) RETURNING id"
-                )
-            ).scalar()
-            u1 = conn.execute(
-                text(
-                    "INSERT INTO users (email, full_name, password_hash, is_active, role, settings) "
-                    "VALUES ('orig@example.com', 'Orig', '!locked!', true, 'USER', '{}'::jsonb) RETURNING id"
-                )
-            ).scalar()
-            p_orig = conn.execute(
-                text(
-                    "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id) "
-                    "VALUES (:u, 'ORIG-1', '{\"LIMIT_BAL\": 50000}'::jsonb, '{}'::jsonb, NULL, 0.25, 0, 'Low', 0.5, :mv) RETURNING id"
-                ),
+            mv_id = _insert_and_get_id(
+                conn,
+                "INSERT INTO model_versions (model_name, model_version, artifact_filename, artifact_checksum, threshold, metadata) "
+                "VALUES ('Random Forest + SMOTENC', '1.0.0', 'credit_default_best_model_final.pkl', "
+                "'ef00ea536cab988eaaddd66de61179ed5b93941a20d71c21df8b89a40de4ee0b', 0.5, '{}'::jsonb) RETURNING id",
+                "INSERT INTO model_versions (model_name, model_version, artifact_filename, artifact_checksum, threshold, metadata) "
+                "VALUES ('Random Forest + SMOTENC', '1.0.0', 'credit_default_best_model_final.pkl', "
+                "'ef00ea536cab988eaaddd66de61179ed5b93941a20d71c21df8b89a40de4ee0b', 0.5, '{}')",
+            )
+            u1 = _insert_and_get_id(
+                conn,
+                "INSERT INTO users (email, full_name, password_hash, is_active, role, settings) "
+                "VALUES ('orig@example.com', 'Orig', '!locked!', true, 'USER', '{}'::jsonb) RETURNING id",
+                "INSERT INTO users (email, full_name, password_hash, is_active, role, settings) "
+                "VALUES ('orig@example.com', 'Orig', '!locked!', 1, 'USER', '{}')",
+            )
+            p_orig = _insert_and_get_id(
+                conn,
+                "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id) "
+                "VALUES (:u, 'ORIG-1', '{\"LIMIT_BAL\": 50000}'::jsonb, '{}'::jsonb, NULL, 0.25, 0, 'Low', 0.5, :mv) RETURNING id",
+                "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id) "
+                "VALUES (:u, 'ORIG-1', '{\"LIMIT_BAL\": 50000}', '{}', NULL, 0.25, 0, 'Low', 0.5, :mv)",
                 {"u": u1, "mv": mv_id},
-            ).scalar()
+            )
 
         command.upgrade(cfg, "head")
 
         # Insert a brand-new prediction created while on the shared public workspace.
         with engine.begin() as conn:
             ws_id = conn.execute(text("SELECT id FROM users WHERE email = 'public-workspace@nextpay.local'")).scalar()
-            p_new = conn.execute(
-                text(
-                    "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id) "
-                    "VALUES (:w, 'NEW-WS-1', '{\"LIMIT_BAL\": 90000}'::jsonb, '{}'::jsonb, NULL, 0.72, 1, 'High', 0.5, :mv) RETURNING id"
-                ),
+            p_new = _insert_and_get_id(
+                conn,
+                "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id) "
+                "VALUES (:w, 'NEW-WS-1', '{\"LIMIT_BAL\": 90000}'::jsonb, '{}'::jsonb, NULL, 0.72, 1, 'High', 0.5, :mv) RETURNING id",
+                "INSERT INTO predictions (user_id, customer_reference, original_input_data, engineered_features, explanation, default_probability, predicted_class, risk_category, threshold_used, model_version_id) "
+                "VALUES (:w, 'NEW-WS-1', '{\"LIMIT_BAL\": 90000}', '{}', NULL, 0.72, 1, 'High', 0.5, :mv)",
                 {"w": ws_id, "mv": mv_id},
-            ).scalar()
+            )
 
         command.downgrade(cfg, "f7a9b1c3d5e7")
 

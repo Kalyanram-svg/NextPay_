@@ -30,7 +30,7 @@ def test_all_components_healthy_and_public_response_leaks_nothing(client):
     assert [c[k]["status"] for k in ("backend_api", "database", "ml_model", "model_artifact", "artifact_integrity", "prediction_service")] == \
         ["AVAILABLE", "CONNECTED", "LOADED", "AVAILABLE", "VERIFIED", "OPERATIONAL"]
     text = str(r).lower()
-    assert "ef00ea53" not in text and "artifacts/" not in text and "password" not in text and "postgresql+" not in text
+    assert "ef00ea53" not in text and "artifacts/" not in text and "password" not in text and "postgresql+" not in text and "mysql+" not in text
     assert "not implemented" in r["drift_monitoring"].lower()
 
 
@@ -44,7 +44,11 @@ def test_test_inference_writes_nothing(client):
 
 
 def test_database_down_is_reported_independently(client):
-    broken = sessionmaker(bind=create_engine("postgresql+psycopg://nobody:x@127.0.0.1:1/none?connect_timeout=1", pool_pre_ping=False))
+    from app.database import engine
+    if engine.dialect.name == "mysql":
+        broken = sessionmaker(bind=create_engine("mysql+pymysql://nobody:x@127.0.0.1:1/none", connect_args={"connect_timeout": 1}, pool_pre_ping=False))
+    else:
+        broken = sessionmaker(bind=create_engine("postgresql+psycopg://nobody:x@127.0.0.1:1/none?connect_timeout=1", pool_pre_ping=False))
 
     def broken_db():
         db = broken()

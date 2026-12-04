@@ -3,10 +3,12 @@
 Every function takes a user_id; user_id=None means application-wide and is only reachable
 from Admin endpoints. Date boundaries are computed in the caller's time zone (`tz`).
 """
-from datetime import date
+from collections import defaultdict
+from datetime import date, timedelta
+from zoneinfo import ZoneInfo
 
 import numpy as np
-from sqlalchemy import Float, Select, func, select
+from sqlalchemy import Select, case, func, select
 from sqlalchemy.orm import Session
 
 from app.models import Prediction
@@ -29,16 +31,18 @@ def summary(db: Session, user_id: int | None, start=None, end=None, tz: str = DE
     row = db.execute(scoped(select(
         func.count(Prediction.id),
         func.coalesce(func.sum(Prediction.predicted_class), 0),
-        func.count().filter(Prediction.risk_category == "Low"),
-        func.count().filter(Prediction.risk_category == "Medium"),
-        func.count().filter(Prediction.risk_category == "High"),
+        func.coalesce(func.sum(case((Prediction.risk_category == "Low", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Prediction.risk_category == "Medium", 1), else_=0)), 0),
+        func.coalesce(func.sum(case((Prediction.risk_category == "High", 1), else_=0)), 0),
         func.avg(Prediction.default_probability),
         func.max(Prediction.created_at),
     ), user_id, start, end, tz)).one()
     total, defaults, low, med, high, avg_prob, last = row
+    total_i = int(total or 0)
+    defaults_i = int(defaults or 0)
     return {
-        "total": total, "predicted_default": int(defaults), "predicted_non_default": total - int(defaults),
-        "risk": {"Low": low, "Medium": med, "High": high},
+        "total": total_i, "predicted_default": defaults_i, "predicted_non_default": total_i - defaults_i,
+        "risk": {"Low": int(low or 0), "Medium": int(med or 0), "High": int(high or 0)},
         "average_probability": float(avg_prob) if avg_prob is not None else None,
         "last_prediction_at": last,
     }
@@ -49,17 +53,36 @@ GRANULARITIES = ("day", "week", "month")
 
 def trends(db: Session, user_id: int | None, start=None, end=None, tz: str = DEFAULT_TZ,
            granularity: str = "day") -> list[dict]:
-    """Buckets are local calendar periods: `timezone(tz, created_at)` converts the stored UTC
-    instant to local wall-clock time before truncating. Weeks start on Monday (ISO)."""
+    """Buckets are local calendar periods computed in the caller's IANA time zone.
+    Weeks start on Monday (ISO)."""
     assert granularity in GRANULARITIES
-    local = func.timezone(tz, Prediction.created_at)
-    day = func.date_trunc(granularity, local).label("day")
+    zone = ZoneInfo(tz)
     rows = db.execute(scoped(select(
-        day, func.count(Prediction.id), func.coalesce(func.sum(Prediction.predicted_class), 0),
-        func.avg(Prediction.default_probability),
-    ), user_id, start, end, tz).group_by(day).order_by(day)).all()
-    return [{"date": d.date().isoformat(), "total": t, "defaults": int(df), "non_defaults": t - int(df),
-             "avg_probability": float(a)} for d, t, df, a in rows]
+        Prediction.created_at, Prediction.predicted_class, Prediction.default_probability,
+    ), user_id, start, end, tz)).all()
+    buckets: dict[date, list[int | float]] = defaultdict(lambda: [0, 0, 0.0])
+    for created_at, predicted_class, prob in rows:
+        local_date = created_at.astimezone(zone).date()
+        if granularity == "day":
+            bucket = local_date
+        elif granularity == "week":
+            bucket = local_date - timedelta(days=local_date.weekday())
+        else:
+            bucket = local_date.replace(day=1)
+        agg = buckets[bucket]
+        agg[0] += 1
+        agg[1] += int(predicted_class)
+        agg[2] += float(prob)
+    return [
+        {
+            "date": bucket.isoformat(),
+            "total": total,
+            "defaults": defaults,
+            "non_defaults": total - defaults,
+            "avg_probability": prob_sum / total,
+        }
+        for bucket, (total, defaults, prob_sum) in sorted(buckets.items())
+    ]
 
 
 def probability_histogram(db: Session, user_id: int | None, start=None, end=None, tz: str = DEFAULT_TZ) -> list[dict]:
@@ -147,15 +170,23 @@ INPUT_STAT_FIELDS = [
 
 
 def input_statistics(db: Session, user_id: int | None, start=None, end=None, tz: str = DEFAULT_TZ) -> list[dict]:
-    """count/mean/median/min/max of stored inputs, computed in SQL. JSON nulls (undefined ratios) are skipped."""
-    cols = []
-    for source, key in INPUT_STAT_FIELDS:
-        v = getattr(Prediction, source)[key].astext.cast(Float)
-        cols += [func.count(v), func.avg(v), func.percentile_cont(0.5).within_group(v), func.min(v), func.max(v)]
-    row = db.execute(scoped(select(*cols), user_id, start, end, tz)).one()
+    """count/mean/median/min/max of stored inputs, computed dialect-agnostically. JSON nulls are skipped."""
+    rows = db.execute(
+        scoped(select(Prediction.original_input_data, Prediction.engineered_features), user_id, start, end, tz)
+    ).all()
     out = []
-    for i, (source, key) in enumerate(INPUT_STAT_FIELDS):
-        n, mean, median, lo, hi = row[i * 5:(i + 1) * 5]
+    for source, key in INPUT_STAT_FIELDS:
+        idx = 0 if source == "original_input_data" else 1
+        vals = [float(r[idx][key]) for r in rows if r[idx] and r[idx].get(key) is not None]
+        if vals:
+            arr = np.asarray(vals, dtype=float)
+            n = int(arr.size)
+            mean = float(np.mean(arr))
+            median = float(np.median(arr))
+            lo = float(np.min(arr))
+            hi = float(np.max(arr))
+        else:
+            n, mean, median, lo, hi = 0, None, None, None, None
         out.append({"field": key, "source": "input" if source == "original_input_data" else "engineered",
                     "count": n, "mean": mean, "median": median, "min": lo, "max": hi})
     return out

@@ -1,4 +1,4 @@
-"""PostgreSQL-backed fixed-window rate limits with pseudonymous IP buckets."""
+"""Database-backed fixed-window rate limits with pseudonymous IP buckets (TiDB/MySQL and PostgreSQL)."""
 from __future__ import annotations
 
 import hashlib
@@ -10,7 +10,9 @@ import os
 from datetime import datetime, timedelta, timezone
 
 from fastapi import HTTPException, Request
-from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy import select
+from sqlalchemy.dialects.mysql import insert as mysql_insert
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -91,23 +93,48 @@ def enforce_rate_limits(
             else:
                 bucket = f"{identifier}:{scope}:{seconds}"
             start, end = _window(now, seconds)
-            statement = insert(RateLimit).values(
-                bucket_key=bucket,
-                window_start=start,
-                request_count=1,
-                expires_at=end + timedelta(days=2),
-            ).on_conflict_do_update(
-                index_elements=[RateLimit.bucket_key, RateLimit.window_start],
-                set_={
-                    "request_count": RateLimit.request_count + 1,
-                    "expires_at": end + timedelta(days=2),
-                },
-            ).returning(RateLimit.request_count)
+            expires_at = end + timedelta(days=2)
+
+            def _increment(session: Session) -> int:
+                dialect = session.get_bind().dialect.name
+                if dialect == "mysql":
+                    stmt = mysql_insert(RateLimit).values(
+                        bucket_key=bucket,
+                        window_start=start,
+                        request_count=1,
+                        expires_at=expires_at,
+                    ).on_duplicate_key_update(
+                        request_count=RateLimit.request_count + 1,
+                        expires_at=expires_at,
+                    )
+                    session.execute(stmt)
+                    return int(
+                        session.scalar(
+                            select(RateLimit.request_count).where(
+                                RateLimit.bucket_key == bucket,
+                                RateLimit.window_start == start,
+                            )
+                        )
+                    )
+                stmt = pg_insert(RateLimit).values(
+                    bucket_key=bucket,
+                    window_start=start,
+                    request_count=1,
+                    expires_at=expires_at,
+                ).on_conflict_do_update(
+                    index_elements=[RateLimit.bucket_key, RateLimit.window_start],
+                    set_={
+                        "request_count": RateLimit.request_count + 1,
+                        "expires_at": expires_at,
+                    },
+                ).returning(RateLimit.request_count)
+                return int(session.execute(stmt).scalar_one())
+
             if db is None:
                 with SessionLocal.begin() as counter_db:
-                    count = counter_db.execute(statement).scalar_one()
+                    count = _increment(counter_db)
             else:
-                count = db.execute(statement).scalar_one()
+                count = _increment(db)
                 db.commit()
             if count > maximum:
                 retry_after = max(retry_after, math.ceil((end - now).total_seconds()))

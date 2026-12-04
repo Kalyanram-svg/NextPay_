@@ -27,35 +27,16 @@ LEGACY_ALIASES = {
     "Australia/ACT": "Australia/Sydney", "Australia/NSW": "Australia/Sydney", "US/Eastern": "America/New_York",
     "US/Central": "America/Chicago", "US/Mountain": "America/Denver", "US/Pacific": "America/Los_Angeles",
 }
-_DB_ZONES: set[str] | None = None
-
-
-def _database_zones() -> set[str]:
-    """Zone names PostgreSQL accepts (loaded once). Empty set if the database can't be asked."""
-    global _DB_ZONES
-    if _DB_ZONES is None:
-        try:
-            from sqlalchemy import text
-
-            from app.database import SessionLocal
-            with SessionLocal() as db:
-                _DB_ZONES = set(db.execute(text("SELECT name FROM pg_timezone_names")).scalars())
-        except Exception:
-            return set()
-    return _DB_ZONES
-
-
 def resolve_tz(name: str | None) -> str:
     """Validates an IANA zone name (legacy names are normalised); returns the default when empty.
-    Raises 422 - never a server error - for a zone Python or PostgreSQL does not know."""
+    Raises 422 - never a server error - for an unknown time zone."""
     global _VALID
     if not name:
         return DEFAULT_TZ
     name = LEGACY_ALIASES.get(name, name)
     if _VALID is None:
         _VALID = available_timezones()
-    db_zones = _database_zones()
-    if name not in _VALID or (db_zones and name not in db_zones):
+    if name not in _VALID:
         raise HTTPException(status_code=422, detail=f"Unknown time zone '{name}'. Use an IANA name such as Asia/Kolkata.")
     return name
 

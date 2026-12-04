@@ -14,6 +14,11 @@ class Settings(BaseSettings):
     APP_VERSION: str = "2.0.0"
 
     DATABASE_URL: str = "postgresql+psycopg://creditshield:creditshield@localhost:5432/creditshield"
+    DB_SSL_CA: str | None = None
+    DB_SSL_CA_PEM: str | None = None
+    DB_SSL_VERIFY: bool = True
+    DB_POOL_RECYCLE: int = 300
+    DB_CONNECT_TIMEOUT: int = 10
     JWT_SECRET_KEY: str = "change-me-in-.env"
     JWT_ALGORITHM: str = "HS256"
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 30

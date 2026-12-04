@@ -23,8 +23,8 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from urllib.parse import urlsplit
 
-import psycopg
 from playwright.sync_api import expect, sync_playwright
 
 ROOT = Path(__file__).resolve().parent
@@ -72,17 +72,45 @@ def backend_python() -> str:
     return sys.executable
 
 
+def _is_mysql_db(url: str) -> bool:
+    return url.startswith("mysql")
+
+
 def provision_admin():
     """Uses the backend's own provisioning service (same code as scripts/create_admin.py)."""
     code = ("import os; from app.database import SessionLocal; from app.services.admin_service import provision_admin;"
             "db=SessionLocal(); provision_admin(db, os.environ['E2E_ADMIN_EMAIL'], os.environ['E2E_ADMIN_PASSWORD'], 'E2E Admin')")
     env = {**os.environ, "E2E_ADMIN_EMAIL": ADMIN_EMAIL, "E2E_ADMIN_PASSWORD": ADMIN_PASSWORD}
     if os.environ.get("E2E_DB"):
-        env["DATABASE_URL"] = os.environ["E2E_DB"].replace("postgresql://", "postgresql+psycopg://", 1)
+        raw_db = os.environ["E2E_DB"]
+        if raw_db.startswith("postgresql://"):
+            env["DATABASE_URL"] = raw_db.replace("postgresql://", "postgresql+psycopg://", 1)
+        elif raw_db.startswith("mysql://"):
+            env["DATABASE_URL"] = raw_db.replace("mysql://", "mysql+pymysql://", 1)
+        else:
+            env["DATABASE_URL"] = raw_db
     subprocess.run([backend_python(), "-c", code], cwd=PROJECT / "backend", env=env, check=True, capture_output=True, timeout=120)
 
 
 def db_one(sql, *params):
+    if _is_mysql_db(DB):
+        import pymysql
+        parsed = urlsplit(DB.replace("mysql+pymysql://", "mysql://", 1))
+        conn = pymysql.connect(
+            host=parsed.hostname or "localhost",
+            port=parsed.port or 3306,
+            user=parsed.username,
+            password=parsed.password,
+            database=parsed.path.lstrip("/"),
+            charset="utf8mb4",
+        )
+        try:
+            with conn.cursor() as cur:
+                cur.execute(sql, params)
+                return cur.fetchone()
+        finally:
+            conn.close()
+    import psycopg
     with psycopg.connect(DB) as c:
         return c.execute(sql, params).fetchone()
 
@@ -360,8 +388,11 @@ def main():
             page.wait_for_timeout(1500)  # let the chart animation finish before the screenshot
             page.screenshot(path=SHOTS / "12_what_if.png", full_page=True)
             assert count() == before
-            row = db_one("SELECT original_input_data->>'PAY_0', default_probability FROM predictions WHERE id=%s", state["high_id"])
-            assert row[0] == "2" and abs(row[1] - 0.83479) < 1e-4  # original record untouched
+            if _is_mysql_db(DB):
+                row = db_one("SELECT JSON_UNQUOTE(JSON_EXTRACT(original_input_data, '$.PAY_0')), default_probability FROM predictions WHERE id=%s", state["high_id"])
+            else:
+                row = db_one("SELECT original_input_data->>'PAY_0', default_probability FROM predictions WHERE id=%s", state["high_id"])
+            assert str(row[0]) == "2" and abs(row[1] - 0.83479) < 1e-4  # original record untouched
 
         @step(17, "v1.2 Actual outcome, prediction history, latest-per-customer view, risk summary PDF")
         def s16b():

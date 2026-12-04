@@ -25,12 +25,14 @@ def test_discrepancy_is_reported_not_corrected(client, auth):
     p = make_prediction(client, auth, "TAMPERED")
     with engine.begin() as c:
         c.execute(text("UPDATE predictions SET default_probability = 0.1 WHERE id = :i"), {"i": p["id"]})
-    with SessionLocal() as db:
-        db.execute(text("SET TRANSACTION READ ONLY"))
+    with vpc.readonly_session(engine) as db:
         r = vpc.check(db, client.app.state.model)
-        with pytest.raises(Exception, match="read-only"):
+        with pytest.raises(Exception, match="read-only|READ ONLY|write statements are blocked"):
             db.execute(text("UPDATE predictions SET default_probability = 0.5"))
-        db.rollback()
+    assert [i["reference"] for i in r["issues"]] == ["TAMPERED"]
+    assert any("probability stored 0.1" in x for x in r["issues"][0]["problems"])
+    with SessionLocal() as db:
+        assert db.execute(text("SELECT default_probability FROM predictions WHERE id=:i"), {"i": p["id"]}).scalar() == 0.1
     assert [i["reference"] for i in r["issues"]] == ["TAMPERED"]
     assert any("probability stored 0.1" in x for x in r["issues"][0]["problems"])
     with SessionLocal() as db:

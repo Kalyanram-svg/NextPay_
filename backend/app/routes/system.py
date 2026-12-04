@@ -256,7 +256,7 @@ def get_app_settings(request: Request, user: User = Depends(get_workspace_user_d
             "name": settings.APP_NAME,
             "version": settings.APP_VERSION,
             "about": "NextPay - B.Tech CSE machine-learning project: credit card default prediction "
-            "and rule-based financial behaviour analytics, served through FastAPI, PostgreSQL and React.",
+            "and rule-based financial behaviour analytics, served through FastAPI, TiDB (MySQL) and React.",
         },
         "risk_bands": {"low_max": low, "medium_max": med},
         "threshold": {

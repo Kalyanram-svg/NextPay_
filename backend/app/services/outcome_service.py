@@ -3,7 +3,9 @@
 Outcomes are recorded manually by the record's owner. Nothing here verifies payments automatically.
 The stored prediction (probability, class, risk, threshold) is never modified.
 """
-from sqlalchemy import func, select
+from datetime import datetime, timezone
+
+from sqlalchemy import case, func, select
 from sqlalchemy.orm import Session
 
 from app.models import Prediction, PredictionOutcome
@@ -36,7 +38,7 @@ def set_outcome(db: Session, p: Prediction, user_id: int, outcome: str, note: st
         db.add(o)
     else:
         o.outcome, o.note, o.updated_by = outcome, note, user_id
-        o.updated_at = func.now()
+        o.updated_at = datetime.now(timezone.utc)
     db.commit()
     db.refresh(o)
     return o
@@ -49,15 +51,15 @@ def summary(db: Session, user_id: int | None = None, start=None, end=None, tz: s
     paid = status == "PAID"
     q = scoped(select(
         func.count(Prediction.id),
-        func.count().filter(defaulted),
-        func.count().filter(paid),
-        func.count().filter((Prediction.predicted_class == 1) & defaulted),   # TP
-        func.count().filter((Prediction.predicted_class == 1) & paid),        # FP
-        func.count().filter((Prediction.predicted_class == 0) & defaulted),   # FN
-        func.count().filter((Prediction.predicted_class == 0) & paid),        # TN
+        func.coalesce(func.sum(case((defaulted, 1), else_=0)), 0),
+        func.coalesce(func.sum(case((paid, 1), else_=0)), 0),
+        func.coalesce(func.sum(case(((Prediction.predicted_class == 1) & defaulted, 1), else_=0)), 0),  # TP
+        func.coalesce(func.sum(case(((Prediction.predicted_class == 1) & paid, 1), else_=0)), 0),       # FP
+        func.coalesce(func.sum(case(((Prediction.predicted_class == 0) & defaulted, 1), else_=0)), 0),  # FN
+        func.coalesce(func.sum(case(((Prediction.predicted_class == 0) & paid, 1), else_=0)), 0),       # TN
     ).select_from(Prediction).outerjoin(PredictionOutcome, PredictionOutcome.prediction_id == Prediction.id),
         user_id, start, end, tz)
-    total, n_def, n_paid, tp, fp, fn, tn = db.execute(q).one()
+    total, n_def, n_paid, tp, fp, fn, tn = (int(x or 0) for x in db.execute(q).one())
     verified = n_def + n_paid
     correct = tp + tn
     return {

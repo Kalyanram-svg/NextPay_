@@ -1,23 +1,69 @@
 """Database tables (SQLAlchemy ORM).
 
-The five tables from the specification, plus three small, documented additions:
-  * users.settings            - per-user risk bands / optional threshold override (JSONB)
-  * predictions.bulk_upload_id - links bulk-generated predictions to their upload
-  * bulk_uploads.error_rows   - invalid rows with error messages, for re-download
+Compatible with both TiDB Cloud (MySQL-compatible via PyMySQL) and PostgreSQL:
+  * JSONType    - JSON on MySQL/TiDB, JSONB on PostgreSQL
+  * UTCDateTime - DATETIME(6) on MySQL/TiDB returning timezone-aware UTC datetimes
+  * Double      - 64-bit IEEE 754 DOUBLE on MySQL/TiDB and DOUBLE PRECISION on PostgreSQL
 """
 from datetime import datetime, timezone
 
+import sqlalchemy as sa
 from sqlalchemy import (
-    Boolean, CheckConstraint, DateTime, Float, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func,
+    JSON, Boolean, CheckConstraint, DateTime, Double, ForeignKey, Index, Integer, String, Text, TypeDecorator,
+    UniqueConstraint,
 )
-from sqlalchemy.dialects.postgresql import JSONB
+from sqlalchemy.dialects import mysql, postgresql
+from sqlalchemy.ext.compiler import compiles
 from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy.sql.functions import FunctionElement
 
 from app.database import Base
 
 
 def utcnow():
     return datetime.now(timezone.utc)
+
+
+class utcnow_sql(FunctionElement):
+    """Dialect-aware server timestamp default matching DATETIME(6) on MySQL/TiDB and now() on PostgreSQL."""
+    type = DateTime(timezone=True)
+    inherit_cache = True
+
+
+@compiles(utcnow_sql, "postgresql")
+def _compile_utcnow_pg(element, compiler, **kw):
+    return "now()"
+
+
+@compiles(utcnow_sql, "mysql")
+def _compile_utcnow_mysql(element, compiler, **kw):
+    return "CURRENT_TIMESTAMP(6)"
+
+
+class UTCDateTime(TypeDecorator):
+    """Stores UTC timestamps in DATETIME(6) on MySQL/TiDB and TIMESTAMPTZ on PostgreSQL,
+    always returning timezone-aware UTC datetimes in Python."""
+    impl = DateTime(timezone=True)
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "mysql":
+            return dialect.type_descriptor(mysql.DATETIME(fsp=6))
+        return dialect.type_descriptor(DateTime(timezone=True))
+
+    def process_bind_param(self, value, dialect):
+        if value is not None and dialect.name == "mysql":
+            if value.tzinfo is not None:
+                return value.astimezone(timezone.utc).replace(tzinfo=None)
+        return value
+
+    def process_result_value(self, value, dialect):
+        if value is not None and value.tzinfo is None:
+            return value.replace(tzinfo=timezone.utc)
+        return value
+
+
+JSONType = JSON().with_variant(postgresql.JSONB(astext_type=Text()), "postgresql")
 
 
 class User(Base):
@@ -32,21 +78,21 @@ class User(Base):
     password_hash: Mapped[str] = mapped_column(Text, nullable=False)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, nullable=False)
     role: Mapped[str] = mapped_column(String(10), default="USER", server_default="USER", nullable=False)
-    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", nullable=False)
-    last_activity_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
-    settings: Mapped[dict] = mapped_column(JSONB, default=dict, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    is_demo: Mapped[bool] = mapped_column(Boolean, default=False, server_default=sa.false(), nullable=False)
+    last_activity_at: Mapped[datetime | None] = mapped_column(UTCDateTime(), nullable=True)
+    settings: Mapped[dict] = mapped_column(JSONType, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=utcnow_sql())
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+        UTCDateTime(), server_default=utcnow_sql(), onupdate=utcnow
     )
 
 
 class RateLimit(Base):
     __tablename__ = "rate_limits"
     bucket_key: Mapped[str] = mapped_column(String(128), primary_key=True)
-    window_start: Mapped[datetime] = mapped_column(DateTime(timezone=True), primary_key=True)
+    window_start: Mapped[datetime] = mapped_column(UTCDateTime(), primary_key=True)
     request_count: Mapped[int] = mapped_column(Integer, nullable=False)
-    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False, index=True)
+    expires_at: Mapped[datetime] = mapped_column(UTCDateTime(), nullable=False, index=True)
 
 
 class ModelVersion(Base):
@@ -56,11 +102,11 @@ class ModelVersion(Base):
     model_version: Mapped[str] = mapped_column(String(40), nullable=False)
     artifact_filename: Mapped[str] = mapped_column(String(255), nullable=False)
     artifact_checksum: Mapped[str] = mapped_column(String(64), unique=True, nullable=False)
-    threshold: Mapped[float] = mapped_column(Float, nullable=False)
-    meta: Mapped[dict] = mapped_column("metadata", JSONB, default=dict, nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    threshold: Mapped[float] = mapped_column(Double, nullable=False)
+    meta: Mapped[dict] = mapped_column("metadata", JSONType, default=dict, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=utcnow_sql())
     sklearn_version: Mapped[str | None] = mapped_column(String(20))
-    last_verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_verified_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
     last_verification_status: Mapped[str | None] = mapped_column(String(20))
 
 
@@ -75,9 +121,9 @@ class BulkUpload(Base):
     default_count: Mapped[int] = mapped_column(Integer, default=0)
     non_default_count: Mapped[int] = mapped_column(Integer, default=0)
     processing_status: Mapped[str] = mapped_column(String(20), default="processing")
-    error_rows: Mapped[list] = mapped_column(JSONB, default=list, nullable=False)
+    error_rows: Mapped[list] = mapped_column(JSONType, default=list, nullable=False)
     processing_ms: Mapped[int | None] = mapped_column(Integer)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=utcnow_sql())
 
 
 class Prediction(Base):
@@ -85,18 +131,18 @@ class Prediction(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
     customer_reference: Mapped[str] = mapped_column(String(64), nullable=False)
-    original_input_data: Mapped[dict] = mapped_column(JSONB, nullable=False)
-    engineered_features: Mapped[dict] = mapped_column(JSONB, nullable=False)
-    explanation: Mapped[dict | None] = mapped_column(JSONB)
-    default_probability: Mapped[float] = mapped_column(Float, nullable=False)
+    original_input_data: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    engineered_features: Mapped[dict] = mapped_column(JSONType, nullable=False)
+    explanation: Mapped[dict | None] = mapped_column(JSONType)
+    default_probability: Mapped[float] = mapped_column(Double, nullable=False)
     predicted_class: Mapped[int] = mapped_column(Integer, nullable=False)
     risk_category: Mapped[str] = mapped_column(String(10), nullable=False)
-    threshold_used: Mapped[float] = mapped_column(Float, nullable=False)
+    threshold_used: Mapped[float] = mapped_column(Double, nullable=False)
     model_version_id: Mapped[int] = mapped_column(ForeignKey("model_versions.id"), nullable=False)
     bulk_upload_id: Mapped[int | None] = mapped_column(
         ForeignKey("bulk_uploads.id", ondelete="CASCADE"), index=True
     )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=utcnow_sql())
 
     model_version = relationship("ModelVersion", lazy="joined")
 
@@ -116,9 +162,9 @@ class AuditLog(Base):
     reference_id: Mapped[str | None] = mapped_column(String(64))
     entity_type: Mapped[str | None] = mapped_column(String(30))
     status: Mapped[str] = mapped_column(String(10), default="SUCCESS", server_default="SUCCESS", nullable=False)
-    meta: Mapped[dict] = mapped_column("metadata", JSONB, default=dict, nullable=False)
+    meta: Mapped[dict] = mapped_column("metadata", JSONType, default=dict, nullable=False)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), index=True
+        UTCDateTime(), server_default=utcnow_sql(), index=True
     )
 
 
@@ -136,8 +182,8 @@ class PredictionOutcome(Base):
     outcome: Mapped[str] = mapped_column(String(10), nullable=False, default="PENDING")
     note: Mapped[str | None] = mapped_column(String(200))
     updated_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=utcnow_sql())
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=utcnow_sql(), onupdate=utcnow)
 
 
 class WatchlistEntry(Base):
@@ -147,7 +193,7 @@ class WatchlistEntry(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     customer_reference: Mapped[str] = mapped_column(String(64), nullable=False)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=utcnow_sql())
 
 
 class AnomalyReview(Base):
@@ -158,7 +204,7 @@ class AnomalyReview(Base):
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
     prediction_id: Mapped[int] = mapped_column(ForeignKey("predictions.id", ondelete="CASCADE"), nullable=False)
     anomaly_key: Mapped[str] = mapped_column(String(60), nullable=False)
-    reviewed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    reviewed_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=utcnow_sql())
 
 
 class CustomerDataDispute(Base):
@@ -181,18 +227,18 @@ class CustomerDataDispute(Base):
     prediction_id: Mapped[int | None] = mapped_column(ForeignKey("predictions.id", ondelete="CASCADE"), index=True)
     customer_reference: Mapped[str] = mapped_column(String(64), nullable=False)
     disputed_field: Mapped[str] = mapped_column(String(30), nullable=False)
-    original_value: Mapped[float] = mapped_column(Float, nullable=False)
-    reported_value: Mapped[float] = mapped_column(Float, nullable=False)
+    original_value: Mapped[float] = mapped_column(Double, nullable=False)
+    reported_value: Mapped[float] = mapped_column(Double, nullable=False)
     dispute_category: Mapped[str] = mapped_column(String(60), nullable=False)
     description: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[str] = mapped_column(String(20), default="Received", server_default="Received", nullable=False)
     review_notes: Mapped[str | None] = mapped_column(Text)
-    verified_value: Mapped[float | None] = mapped_column(Float)
+    verified_value: Mapped[float | None] = mapped_column(Double)
     reviewed_by: Mapped[int | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
-    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    resolved_at: Mapped[datetime | None] = mapped_column(UTCDateTime())
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime(), server_default=utcnow_sql())
     updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+        UTCDateTime(), server_default=utcnow_sql(), onupdate=utcnow
     )
 
     user = relationship("User", foreign_keys=[user_id], lazy="joined")

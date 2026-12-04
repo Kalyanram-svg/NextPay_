@@ -138,7 +138,11 @@ class NumberedCanvas(canvas.Canvas):
 
 
 def _local(dt, tz: str) -> str:
-    return dt.astimezone(ZoneInfo(tz)).strftime("%d %b %Y, %H:%M %Z") if dt else "-"
+    if not dt:
+        return "-"
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(ZoneInfo(tz)).strftime("%d %b %Y, %H:%M %Z")
 
 
 def _doc(buf, title):

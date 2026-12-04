@@ -49,8 +49,10 @@ def test_date_filter_uses_local_days(client, auth):
         uid = db.execute(text("SELECT id FROM users WHERE email='alice@example.com'")).scalar()
         log_activity(db, uid, "SETTINGS_UPDATED", None, {"x": 1})
     with engine.begin() as c:  # 00:30 IST on 18 Nov == 19:00 UTC on 17 Nov
-        c.execute(text("UPDATE audit_logs SET created_at=:t WHERE activity_type='SETTINGS_UPDATED'"),
-                  {"t": datetime(2026, 11, 17, 19, 0, tzinfo=timezone.utc)})
+        ts = datetime(2026, 11, 17, 19, 0, tzinfo=timezone.utc)
+        if engine.dialect.name == "mysql":
+            ts = ts.replace(tzinfo=None)
+        c.execute(text("UPDATE audit_logs SET created_at=:t WHERE activity_type='SETTINGS_UPDATED'"), {"t": ts})
     day = {"start": "2026-11-18", "end": "2026-11-18", "activity_type": "SETTINGS_UPDATED"}
     assert client.get("/api/audit-logs", headers=auth, params=day).json()["total"] == 1
     assert client.get("/api/audit-logs", headers=auth, params={**day, "tz": "UTC"}).json()["total"] == 0

@@ -31,6 +31,20 @@ def _eligible(cutoff: datetime):
     )
 
 
+def _prune_expired_rate_limits(db, now: datetime, batch_size: int) -> int:
+    expired_keys = db.execute(
+        select(RateLimit.bucket_key, RateLimit.window_start)
+        .where(RateLimit.expires_at < now)
+        .order_by(RateLimit.expires_at)
+        .limit(batch_size)
+    ).all()
+    if not expired_keys:
+        return 0
+    return db.execute(
+        delete(RateLimit).where(tuple_(RateLimit.bucket_key, RateLimit.window_start).in_(expired_keys))
+    ).rowcount or 0
+
+
 def cleanup_demo_workspaces(
     *,
     dry_run: bool = False,
@@ -101,22 +115,11 @@ def cleanup_demo_workspaces(
                 totals["users_deleted"] += 1
 
             # Prune a bounded number of expired rate-limit buckets in the same committed batch.
-            expired = select(RateLimit.bucket_key, RateLimit.window_start).where(
-                RateLimit.expires_at < now
-            ).order_by(RateLimit.expires_at).limit(batch_size).with_for_update(skip_locked=True)
-            pruned = db.execute(delete(RateLimit).where(
-                tuple_(RateLimit.bucket_key, RateLimit.window_start).in_(expired)
-            )).rowcount or 0
-            totals["rate_limits_pruned"] += pruned
+            totals["rate_limits_pruned"] += _prune_expired_rate_limits(db, now, batch_size)
 
     # Even when no eligible user is found, make one bounded pass at expired bucket pruning.
     if totals["batches"] == 0 and not dry_run:
         with SessionLocal.begin() as db:
-            expired = select(RateLimit.bucket_key, RateLimit.window_start).where(
-                RateLimit.expires_at < now
-            ).order_by(RateLimit.expires_at).limit(batch_size).with_for_update(skip_locked=True)
-            totals["rate_limits_pruned"] = db.execute(delete(RateLimit).where(
-                tuple_(RateLimit.bucket_key, RateLimit.window_start).in_(expired)
-            )).rowcount or 0
+            totals["rate_limits_pruned"] = _prune_expired_rate_limits(db, now, batch_size)
 
     return totals

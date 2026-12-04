@@ -13,7 +13,7 @@ from sqlalchemy.orm import sessionmaker
 from starlette.requests import Request
 
 from app.config import get_settings
-from app.database import SessionLocal
+from app.database import SessionLocal, build_engine_kwargs
 from app.models import RateLimit, User
 from app.services import demo_cleanup_service, rate_limit_service
 from app.services.workspace_service import PUBLIC_WORKSPACE_EMAIL, get_workspace_user
@@ -75,7 +75,10 @@ def test_bulk_prediction_route_enforces_postgres_ip_rate_limit(client, monkeypat
 def test_postgres_upsert_counter_is_atomic_across_workers(monkeypatch):
     settings = get_settings()
     monkeypatch.setattr(settings, "RATE_LIMIT_ENABLED", True)
-    worker_engine = create_engine(settings.DATABASE_URL, pool_size=8, max_overflow=0, pool_pre_ping=True)
+    eng_kwargs = build_engine_kwargs(settings.DATABASE_URL, settings)
+    eng_kwargs["pool_size"] = 8
+    eng_kwargs["max_overflow"] = 0
+    worker_engine = create_engine(settings.DATABASE_URL, **eng_kwargs)
     worker_sessions = sessionmaker(bind=worker_engine, expire_on_commit=False)
     monkeypatch.setattr(rate_limit_service, "SessionLocal", worker_sessions)
     request = _request()
@@ -191,7 +194,9 @@ def test_cron_endpoint_auth_and_missing_secret(client, monkeypatch):
 
 @pytest.mark.parametrize("url", [
     "postgresql+psycopg://user:pass@ep-example.us-east-2.aws.neon.tech/creditshield_test",
+    "mysql+pymysql://user:pass@gateway01.ap-southeast-1.prod.aws.tidbcloud.com:4000/creditshield_test",
     "postgresql+psycopg://user:pass@localhost:5432/creditshield",
+    "mysql+pymysql://user:pass@localhost:3306/creditshield",
     "postgresql+psycopg://user:pass@remote.example/creditshield_test",
     "postgresql+psycopg://user:pass@localhost:5432/other_test",
 ])
